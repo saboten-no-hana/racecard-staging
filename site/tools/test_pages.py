@@ -156,6 +156,24 @@ class TestPages(unittest.TestCase):
         self.assertEqual(page.input_value('#s-handle'), '')
         self.assertEqual(errors, [])
 
+    def test_post_runner_list(self):
+        """投稿文の「出走一覧を入れる」: 枠が分かれば「3枠5番」、枠がなければ「5番」、馬番がなければ馬名だけ。押し直しても一覧が重ならない"""
+        st = card_state(3, '4:5')
+        st['horses'][1].update(horseId='', waku='')         # 手入力で枠を「—」にした馬（horseId がないので出馬表で上書きされない）
+        st['horses'][2].update(horseId='', waku='', umaban='')   # 手入力で馬番なし
+        st['settings']['post'] = '今週の出走予定\n#一口馬主'
+        page, errors = self.open('', {'racecard.v2': st})
+        for _ in range(2):
+            page.click('#s-list')
+        lines = page.input_value('#s-post').split('\n')
+        x = RACES['horses']
+        self.assertEqual(lines, ['今週の出走予定', '【11/14(土)】',
+                                 f"東京2R {x[1]['umaban']}番 {x[1]['name']}",
+                                 f"京都1R {x[0]['waku']}枠{x[0]['umaban']}番 {x[0]['name']}",
+                                 f"京都3R {x[2]['name']}",
+                                 '#一口馬主'])
+        self.assertEqual(errors, [])
+
     def test_result_page(self):
         card = card_state(3, '16:9')
         res = {'settings': {'title': '出走結果', 'handle': '@your_account', 'theme': 'night', 'size': '4:5', 'order': 'venue',

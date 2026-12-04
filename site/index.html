@@ -660,7 +660,8 @@ function runnerLines(){ const S=state.settings, L=[];
   entriesOf(state.horses.filter(h=>h.name),S.order,HELD).forEach(e=>{
     if(e.t==='day'){ if(e.date) L.push(`【${md(e.date)}】`); return; }
     if(e.t!=='horse') return; const h=e.h;
-    L.push(`${h.venue||''}${h.r?h.r+'R':''} ${h.umaban?h.umaban+'番 ':''}${h.name}${h.status?`（${STATUS_LABEL[h.status]||h.status}）`:''}`.trim()); });
+    const uma=h.umaban?`${h.waku?h.waku+'枠':''}${h.umaban}番 `:''; /* 枠が分かれば「3枠5番」（12/04〜）。手入力で枠が「—」なら「5番」のまま */
+    L.push(`${h.venue||''}${h.r?h.r+'R':''} ${uma}${h.name}${h.status?`（${STATUS_LABEL[h.status]||h.status}）`:''}`.trim()); });
   return L; }
 $('#s-list').addEventListener('click',()=>{ const L=runnerLines(); if(!L.length){ $('#s-len').textContent='出走馬がまだいません'; return; }
   const lines=postText().split('\n').filter(l=>!LIST_LINE.some(r=>r.test(l.trim())));
