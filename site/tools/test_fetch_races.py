@@ -510,6 +510,103 @@ class TestModes(Base):
         code, _, _ = self.run_main(jra, [])
         self.assertEqual(code, 1)
 
+    # ---- ページの形の確認（12/10〜）
+    def mangle(self, jra, fn, prefix='pw01des'):
+        """偽の JRA の返すページのうち、prefix で始まるものを fn で書き換える"""
+        orig = jra.get
+
+        def get(s, c, p, path):
+            html = orig(s, c, p, path)
+            return fn(html) if c.startswith(prefix) else html
+        jra.get = get
+
+    def twelve(self, umaban=False, owner=CARROT):
+        return FakeJRA([{'date': day(2), 'venue_code': '05', 'r': r, 'umaban': umaban,
+                         'horses': [(f'20210001{r:02d}', f'ウマ{r}', owner, '')]} for r in range(1, 13)])
+
+    def test_page_format_stops_at_once(self):
+        """12/10 の再現: 全レースまとめは取れたのに見出しを読めず0レース → 「まだ出ていない」とみなさず、その場で失敗にする。
+        見張りは続けない（以前は 18:30 まで5分おきに空振りした）"""
+        import re
+        jra = self.twelve()
+        self.mangle(jra, lambda h: re.sub(r'<caption>.*?</caption>', '', h))
+        code, data, _ = self.run_main(jra, ['--mode', 'confirm', '--start', '00:00', '--until', '23:59', '--interval', '0'],
+                                      races={'days': [{'date': day(-5), 'venues': ['東京']}], 'horses': []}, summary=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(jra.requests), 3)   # トップ・開催のページ・全レースまとめの1回だけ
+        self.assertIn('12頭いるのに、0頭しか読めなかった', self.log)
+        self.assertIn('ページの形が変わった可能性', open(os.path.join(self.tmp.name, 'summary.md')).read())
+        self.assertEqual(data['horses'], [])
+
+    def test_page_format_partly(self):
+        """12レースのうち1つだけ読めない（読めた頭数が8割以上）→ 取れた分は保存して、最後に失敗にする"""
+        import re
+        jra = self.twelve()
+        self.mangle(jra, lambda h: re.sub(r'<caption>.*?</caption>', '', h, count=1))
+        code, data, _ = self.run_main(jra, ['--mode', 'confirm', '--start', '00:00', '--until', '23:59', '--interval', '0'],
+                                      races={'days': [{'date': day(-5), 'venues': ['東京']}], 'horses': []})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(data['horses']), 11)
+        self.assertIn('12頭いるのに、11頭しか読めなかった', self.log)
+
+    def test_page_partly_only_once(self):
+        """載る途中で1回だけ一部が読めなかった → 次の試行で揃えば失敗にしない（気づきは最後の試行の分だけで判断する）"""
+        import re
+        jra = self.twelve()
+        n = {'des': 0}
+
+        def fn(h):
+            n['des'] += 1
+            return re.sub(r'<caption>.*?</caption>', '', h, count=1) if n['des'] == 1 else h
+        self.mangle(jra, fn)
+        code, data, _ = self.run_main(jra, ['--mode', 'confirm', '--start', '00:00', '--until', '23:59', '--interval', '0'],
+                                      races={'days': [{'date': day(-5), 'venues': ['東京']}], 'horses': []})
+        self.assertEqual(code, 0)
+        self.assertEqual(len(data['horses']), 12)
+
+    def test_page_fields_missing(self):
+        """どの馬も騎手が読めない（列の作りの変更）→ 取れた分は保存して、最後に失敗にする"""
+        import re
+        jra = self.twelve()
+        self.mangle(jra, lambda h: re.sub(r'<td class="jockey">.*?</td>', '<td class="jockey"></td>', h))
+        code, data, _ = self.run_main(jra, ['--mode', 'confirm', '--start', '00:00', '--until', '23:59', '--interval', '0'],
+                                      races={'days': [{'date': day(-5), 'venues': ['東京']}], 'horses': []})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(data['horses']), 12)
+        self.assertIn('どの馬も騎手が読めない', self.log)
+
+    def test_page_ok_no_warning(self):
+        """ふつうのページでは気づきを出さない（表の外の馬のリンク＝コースレコード・除外対象馬は数えない）"""
+        html = ('<div class="record_unit"><a href="/JRADB/accessU.html?CNAME=pw01dud001999100001/AA">レコード馬</a></div>'
+                + ''.join(f'<div class="exclusion_unit"><a href="/JRADB/accessU.html?CNAME=pw01dud00202010000{i}/AA">除外{i}</a></div>' for i in range(5))
+                + self.twelve().table(self.twelve().races[0], False))
+        fr.shape_notes.clear()
+        self.assertEqual(len(fr.parse_checked(html, 'テスト')), 1)
+        self.assertEqual(fr.shape_notes, [])
+        # 表を使わない作りになった（馬のリンクはあるのに表の行がない）→ その場で失敗
+        with self.assertRaises(fr.PageFormatError):
+            fr.parse_checked(html.replace('<table>', '<div>').replace('</table>', '</div>').replace('<tr>', '<p>').replace('</tr>', '</p>'), 'テスト')
+
+    def test_umaban_never_appears(self):
+        """馬番の見張りで、締め切りまで翌日の馬番を1頭も読めない → 失敗にする（12/10〜。以前は 0）"""
+        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': False, 'horses': [('2020000002', 'クラブノママ', CARROT, '')]}])
+        code, _, _ = self.run_main(jra, ['--mode', 'umaban', '--start', '00:00', '--until', '00:01', '--interval', '0'],
+                                   cache={'2020000002': 'carrot'})
+        self.assertEqual(code, 1)
+        self.assertIn('翌日の馬番を1頭も読めなかった', self.log)
+
+    def test_detail_without_owner(self):
+        """馬番つきの個別レースで馬主名が1頭も読めない → 馬のページで確かめて取得は続け、最後に失敗にする"""
+        import re
+        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': True,
+                        'horses': [('2021000001', 'クラブウマ', CARROT, ''), ('2021000002', 'コジンウマ', '個人', '')]}])
+        self.mangle(jra, lambda h: re.sub(r'<p class="owner">.*?</p>', '', h), prefix='pw01dde')
+        code, data, _ = self.run_main(jra, [])
+        self.assertEqual(code, 1)
+        self.assertEqual([h['name'] for h in data['horses']], ['クラブウマ'])
+        self.assertIn('どの馬も馬主名が読めない', self.log)
+        self.assertEqual(sum(1 for c in jra.requests if c.startswith('pw01dud')), 2)
+
     def test_past_week_links_only(self):
         """トップに終わった週の開催（pw01drl10…）だけが載っている平日 → 形式エラーにせず、出馬表は読まない（10/21 の失敗）"""
         jra = FakeJRA([])

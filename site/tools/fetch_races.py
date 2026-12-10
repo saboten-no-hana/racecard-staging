@@ -31,9 +31,14 @@ data/cache.json に記録して週をまたいで使い回す（個人馬主の�
 
 終了コード（GitHub Actions の失敗通知メールで気づけるように）:
   1 = 出馬表トップのリンクの形式が読めなかった（ページ構造の変更）
+  1 = ページは取れたのに、表の馬の行を読めなかった（ページの作りの変更。12/10〜 check_page）。
+      見張りを続けず、その場で終える（12/10 は「0レース＝まだ出ていない」とみなして 18:30 まで空振りしていた）
+  1 = 読めた出馬表で、どのレース・どの馬も発走時刻・騎手・斤量などが空（ページの作りの一部の変更。12/10〜 check_fields）。
+      取れた分は保存し、最後に失敗にする
+  1 = --mode umaban で、締め切り（12:00）までに翌日の馬番を1頭も読めなかった（12/10〜。以前は正常終了にしていた）
   1 = 木曜の --mode confirm で、締め切りまでに新しい開催日の出馬表を1つも取れなかった
       （年末年始 12/24〜1/7 は開催の曜日が不規則なので除く）
-  それ以外は 0（平日の見張りで何も出ない・馬番待ちの打ち切りなどは正常として扱う）
+  それ以外は 0（平日の見張りで何も出ない・一部の馬番が揃わないままの打ち切りなどは正常として扱う）
 """
 import http.client, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
@@ -132,6 +137,66 @@ class Fetcher:
                 time.sleep(10 * (attempt + 1))
         raise RuntimeError(f'取得できませんでした: {cname}')
 
+# ---------------------------------------------------------------- ページの形の確認（12/10〜）
+# 12/10 に JRA の出馬表のページの作りが変わった時、全レースまとめを「0レース」と読み、「まだ出ていない」とみなして
+# 18:30 まで空振りを続けた（失敗のメールは締め切りの後）。ページは取れたのに読めない時は、その場で失敗にして早く気づけるようにする。
+# 確かめるのは読んだページの中身だけで、JRA へのリクエストは増えない。結果（fetch_results.py）も同じ部品を使う
+class PageFormatError(Exception):
+    """ページは取れたのに中身を読めなかった（ページの作りが変わった可能性）。見張りを続けずに終える"""
+
+SHAPE_MIN = 0.8   # 表の馬の行のうち、読めた頭数がこの割合を下回ったらその場で失敗にする（少し足りないだけなら最後に失敗）
+shape_notes = []  # その場では止めないが、最後に失敗（終了コード1）にする気づき。同じ文は1回だけ出す
+
+
+def shape_note(msg):
+    if msg not in shape_notes:
+        shape_notes.append(msg)
+        print(f'::warning::{msg}', flush=True)
+
+
+def horse_rows(html):
+    """ページの表で、馬のページへのリンク（pw01dud）を含む行の数と、ページ全体の馬のリンクの頭数。
+    読み取り処理（td.horse・見出しの場所など）によらない数え方で、読めた頭数と比べる"""
+    soup = BeautifulSoup(html, 'html.parser')
+    rows = sum(1 for tr in soup.select('table tr') if tr.find('a', href=re.compile('pw01dud')))
+    return rows, len(set(re.findall(r'pw01dud\d{2}(\d{10})', html)))
+
+
+def check_page(html, got, where):
+    """表に馬の行が rows あるのに got 頭しか読めなかったら PageFormatError（少し足りないだけなら shape_note）。
+    表が1つもないのに馬のリンクが5頭分以上ある時（表を使わない作りになった時）も PageFormatError。
+    個別レースの出馬表には、表の外にコースレコードの馬・除外対象馬のリンクもあるので、表の行で数える（12/12 中山で確認）"""
+    rows, ids = horse_rows(html)
+    if rows == 0 and ids >= 5:
+        raise PageFormatError(f'{where}: 馬へのリンクが{ids}頭分あるのに、表の行として見つからない（ページの作りが変わった可能性）')
+    if rows and got < rows * SHAPE_MIN:
+        raise PageFormatError(f'{where}: 表には馬が{rows}頭いるのに、{got}頭しか読めなかった（ページの作りが変わった可能性）')
+    if got < rows:
+        shape_note(f'{where}: 表には馬が{rows}頭いるのに、{got}頭しか読めなかった')
+
+
+def check_fields(races, where):
+    """読めたレース・馬で、どれも空の項目があれば shape_note（見出しや列の一部だけ作りが変わった時）。
+    出走カードに出す項目だけを見る。馬番の前（木曜）は枠番・馬番が空なのがふつうなので、馬番がある時だけ枠番を見る"""
+    hs = [h for r in races for h in r['horses'] if not h['status']]
+    if len(hs) < 5:
+        return
+    for key, label in (('date', '日付'), ('time', '発走時刻'), ('raceName', 'レース名'), ('dist', '距離'), ('surface', '芝・ダート・障害')):
+        if not any(r.get(key) for r in races):
+            shape_note(f'{where}: どのレースも{label}が読めない（ページの作りが変わった可能性）')
+    for key, label in (('name', '馬名'), ('jockey', '騎手'), ('sexAge', '性齢'), ('weight', '斤量')):
+        if not any(h[key] for h in hs):
+            shape_note(f'{where}: どの馬も{label}が読めない（ページの作りが変わった可能性）')
+    if any(h['umaban'] for h in hs) and not any(h['waku'] for h in hs):
+        shape_note(f'{where}: 馬番はあるのに、どの馬も枠番が読めない（ページの作りが変わった可能性）')
+
+
+def parse_checked(html, where):
+    """parse_race_tables に形の確認をつけたもの"""
+    races = parse_race_tables(html)
+    check_page(html, sum(len(r['horses']) for r in races), where)
+    return races
+
 # ---------------------------------------------------------------- parsing
 def text(el):
     return re.sub(r'\s+', ' ', el.get_text(' ', strip=True)).strip() if el else ''
@@ -202,7 +267,8 @@ def parse_rows(table):
         h['jockey'] = f'{mark} {name}' if mark and name else name   # 結果ページと同じ「▲ 遠藤 汰月」の形（10/26〜。以前は記号を読んでいなかった）
         age = tr.select_one('p.age') or tr.select_one('td.age')
         h['sexAge'] = text(age).split('/')[0]
-        m = re.search(r'(\d+(?:\.\d)?)', text(tr.select_one('td.weight')))   # 負担重量（斤量）「55.0 kg」
+        # 負担重量（斤量）「55.0 kg」。12/10〜 の個別レースの出馬表では騎手の欄の中（td.jockey p.weight）にある
+        m = re.search(r'(\d+(?:\.\d)?)', text(tr.select_one('td.weight') or tr.select_one('td.jockey p.weight')))
         h['weight'] = m.group(1) if m else ''
         rowtxt = text(tr)
         h['status'] = '取消' if '取消' in rowtxt else ('除外' if '除外' in rowtxt else '')
@@ -321,9 +387,15 @@ def main():
     state = None
     while True:
         f.memo = {}
+        shape_notes.clear()   # 気づきは試行ごと。最後の試行に残ったものだけで失敗にする（載る途中の一時的な形で失敗にしないため）
         try:
             state = attempt(f, clubs, mode, ctx)
             ctx['last_error'] = False
+        except PageFormatError as e:   # ページは取れたのに読めない。待っても直らないので見張りを続けずに終える（12/10〜）
+            print(f'::error::{e}', flush=True)
+            ctx['format_error'] = ctx['page_error'] = str(e)
+            state = 'format'
+            break
         except Exception as e:   # 一時的な通信エラーで見張りごと止めない（5分後に取り直す）
             print(f'::warning::取得中にエラー: {e!r}', flush=True)
             ctx['last_error'] = True
@@ -333,6 +405,11 @@ def main():
         print(f'  → {state}（ここまでのリクエスト数: {f.count}）', flush=True)
         if state not in ('waiting', 'notready') or not mode or offline:
             break
+        ctx['shape_streak'] = ctx.get('shape_streak', 0) + 1 if shape_notes and state == 'notready' else 0
+        if ctx['shape_streak'] >= 2:
+            # 揃っていないうえに、続けて2回ページの形の気づきが出た → 待っても直らないので見張りを打ち切る（取れた分は保存済み。12/10〜）
+            print('ページの形の気づきが続けて出たので、見張りを打ち切る', flush=True)
+            break
         nxt = datetime.now(JST).timestamp() + interval
         if state == 'waiting' and nxt > watch.timestamp():
             print(f'{watch:%H:%M} までに新しい出馬表は出なかった', flush=True)
@@ -341,7 +418,10 @@ def main():
             print(f'{until:%H:%M} までに出馬表が揃わなかったので打ち切り（ページの形式が変わった可能性もある）', flush=True)
             break
         time.sleep(interval)
+    if state == 'format':
+        print(f'  → ページの形が変わった可能性があるので終了（ここまでのリクエスト数: {f.count}）', flush=True)
     print(f'リクエスト数: {f.count}')
+    ctx['shape'] = list(shape_notes)
     code = exit_code(mode, state, ctx, datetime.now(JST))
     write_summary(mode, state, code, f.count, ctx)
     return code
@@ -381,6 +461,12 @@ def write_summary(mode, state, code, count, ctx):
         L.append(f"- 出馬表は取得していない（{ctx['done']}。2回目の見張りなので JRA にはアクセスしていない）")
     else:
         L.append('- 出馬表は取得していない（未発表・対象なし・エラー）')
+    if ctx.get('page_error'):
+        L += ['', f"**ページの形が変わった可能性があるので途中で終了**: {ctx['page_error']}"]
+    if ctx.get('shape'):
+        L += ['', '**ページの形の気づき（最後に失敗にした）**:'] + [f'- {x}' for x in ctx['shape']]
+    if ctx.get('umaban_missing'):
+        L += ['', f"**{ctx['umaban_missing']}**"]
     if ctx.get('changed'):
         L += ['', f"名義が変わった馬: {'、'.join(ctx['changed'])}"]
     with open(path, 'a', encoding='utf-8') as fp:
@@ -394,6 +480,9 @@ def exit_code(mode, state, ctx, now):
     """取得が止まったことに Actions の失敗（GitHub からのメール）で気づけるようにする"""
     if ctx.get('format_error') or state == 'error':
         return 1
+    if ctx.get('shape'):
+        print('::error::読めた出馬表に、ページの作りが変わったと思われる点があった（上の警告を参照）。取れた分は保存した', flush=True)
+        return 1
     if ctx.get('last_error') and not ctx.get('ok'):
         print('::error::最後まで通信エラーで、一度も取得できなかった', flush=True)
         return 1
@@ -401,6 +490,12 @@ def exit_code(mode, state, ctx, now):
     if mode == 'confirm' and state == 'waiting' and now.weekday() == 3 and not year_end(now) and not already:
         print('::error::木曜なのに、締め切りまでに週末の出馬表（新しい開催日）を取れなかった。'
               'ページ構造の変更か、発表の遅れの可能性。19:05 の安全網の結果も確認すること', flush=True)
+        return 1
+    if mode == 'umaban' and state == 'waiting':
+        # 翌日の開催はトップに載っているのに、締め切りまで馬番を1頭も読めなかった（12/10〜。以前は正常終了にしていた）。
+        # 馬番はふつう前日10時すぎに一斉に出るので、締め切り（12:00）まで出ないのは、ページの作りの変更か発表の大きな遅れ
+        ctx['umaban_missing'] = '締め切りまでに翌日の馬番を1頭も読めなかった（ページの作りの変更か、発表の遅れの可能性）'
+        print(f"::error::{ctx['umaban_missing']}", flush=True)
         return 1
     return 0
 
@@ -413,7 +508,11 @@ def read_meeting(f, mt):
         if m:
             race_pages[int(m.group(1))] = c
     all_pages = links(rl, 'pw01des')
-    races = parse_race_tables(f.get(all_pages[0], post=True)) if all_pages else []
+    races = []
+    if all_pages:
+        where = f"{mt['date']} {mt['venue']} の全レースまとめ"
+        races = parse_checked(f.get(all_pages[0], post=True), where)
+        check_fields(races, where)
     return race_pages, races
 
 # 出馬表は一斉ではなく少しずつ載ることがあるので、揃ったかを確かめてから終える
@@ -646,6 +745,8 @@ def attempt(f, clubs, mode, ctx):
                              'eta': eta.isoformat(timespec='seconds'), 'pages': pages}
             print(f'集計を開始: 読むページ 約{pages}／見込み {eta:%H:%M}', flush=True)
             write_status(ctx['status'], push=True)
+        except PageFormatError:
+            raise
         except Exception as e:   # 見積もり・表示で失敗しても取得は続ける
             print(f'::warning::集計中の表示でエラー: {e!r}', flush=True)
             ctx['status'] = {'state': 'error'}
@@ -653,7 +754,8 @@ def attempt(f, clubs, mode, ctx):
         for mt in meetings:
             race_pages, races = read_meeting(f, mt)
             if not races:  # まとめページがない場合は各レースのページを読む
-                races = [r for c in race_pages.values() for r in parse_race_tables(f.get(c))]
+                races = [r for rno, c in race_pages.items() for r in parse_checked(f.get(c), f"{mt['date']} {mt['venue']}{rno}R の出馬表")]
+                check_fields(races, f"{mt['date']} {mt['venue']} の出馬表")
             for race in races:
                 rno = race['r']
                 unknown = [h for h in race['horses'] if h['horseId'] not in club_of]
@@ -662,9 +764,14 @@ def attempt(f, clubs, mode, ctx):
                 rdate = race.get('date', mt['date'])
                 recheck = rdate > today and (mt['cname'], rno) not in ctx['verified'] and any(club_of.get(h['horseId']) for h in race['horses'])
                 if (unknown or recheck) and any(h['umaban'] for h in race['horses']) and rno in race_pages:
-                    detail = parse_race_tables(f.get(race_pages[rno]))
+                    detail = parse_checked(f.get(race_pages[rno]), f"{mt['date']} {mt['venue']}{rno}R の出馬表")
                     ctx['verified'].add((mt['cname'], rno))   # 読めてから記録する（通信エラーで止まった時は次の試行で確かめ直す）
                     stats['detail'] += 1
+                    dh = detail[0]['horses'] if detail else []
+                    if any(d['umaban'] for d in dh) and not any(d['owner'] for d in dh):
+                        # 馬番つきの個別レースには馬主名が載る（12/10 より前の作りで確認）。読めないと、記録にない馬は馬のページを
+                        # 読みに行くのでリクエストが増える。取得は続け、最後に失敗にする（12/10〜）
+                        shape_note(f"{mt['date']} {mt['venue']}{rno}R の出馬表: 馬番はあるのに、どの馬も馬主名が読めない（ページの作りが変わった可能性。記録にない馬は馬のページで確かめる）")
                     for d in (detail[0]['horses'] if detail else []):
                         if d['owner']:
                             was = club_of.get(d['horseId'])

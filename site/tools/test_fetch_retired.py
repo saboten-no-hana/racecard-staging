@@ -206,12 +206,30 @@ class TestFetchRetired(unittest.TestCase):
         self.assertNotIn('モドッテキタ', [h[0] for h in self.data()['horses']['2026-09-25']])
 
     def test_no_regist_links(self):
-        """入口に登録日のリンクがなくても、抹消一覧は更新する（ログに残す）"""
+        """入口に登録日のリンクがなくても、抹消一覧は更新する（ログに残す）。登録日のリンクはふだん5週分あるので、
+        ページの作りが変わった可能性として失敗にする（12/10〜。以前は 0）"""
         jra = FakeV({'2026-10-22': [('アグラード', '父', '母')]}, regs={})
         code, out = self.run_main(jra)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn('登録日のリンクがない', out)
         self.assertIn('2026-10-22', self.data()['horses'])
+
+    def test_empty_table_not_saved(self):
+        """リンクに頭数があるのに表から1頭も読めない日は、空の日として保存せずに失敗にする（12/10〜。保存すると読み直さないため）"""
+        jra = FakeV({'2026-10-22': [], '2026-10-25': [('ヨシヒロ', 'ルヴァンスレーヴ', 'デオ')]})
+        jra.counts['2026-10-22'] = 3
+        code, out = self.run_main(jra)
+        self.assertEqual(code, 1)
+        self.assertIn('1頭も読めない', out)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_no_sire(self):
+        """どの馬も父が読めない時は、取れた分を保存して失敗にする（12/10〜）"""
+        jra = FakeV({'2026-10-22': [('アグラード', '', ''), ('ケルピー', '', ''), ('ヨシヒロ', '', '')]})
+        code, out = self.run_main(jra)
+        self.assertEqual(code, 1)
+        self.assertIn('父が読めない', out)
+        self.assertEqual(len(self.data()['horses']['2026-10-22']), 3)
 
     def test_comm_error(self):
         jra = FakeV({'2026-10-22': [('アグラード', '父', '母')]})

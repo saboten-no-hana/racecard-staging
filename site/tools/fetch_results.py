@@ -11,6 +11,9 @@
 - 1開催日のリクエスト数の見込み: 40〜50（結果トップ・開催のページ 最大7＋クラブ馬の出るレース30〜35＋読み直し数回。回が変わるたびに最大4ほど増える）
 - 通信エラー（10/26〜）: 1つの読みが失敗しても回ごと止めず3分後に読み直す。3回続けて失敗したらその回は止め、代わりの回を1回だけ
   起動する（15分待ってから読む）。その回も止まったら、予備の定期実行と仕上げに任せる。通常時のリクエスト数は変わらない
+- ページの形の確認（12/10〜）: 全レースまとめは取れたのに表の馬の行を読めない時は、読み直さずにその回を止めて失敗にする
+  （次の回も起動しない）。どの馬も着順・馬番が空の時、発走 GIVE_UP 分を過ぎたレースが STOP_BLANK 以上あるのにその日の結果が
+  1頭も取れなかった時は、取れた分は保存して最後に失敗にする（全場の開催中止でも失敗になる）。リクエストは増えない
 - 開催中止（10/26〜）: 同じ場のレースが2つ続けて発走40分後まで何も載らなければ、その回ではその場を読まない（仕上げに任せる）。
   中止の場は結果トップに最後まで載らず、以前はレースごとに読み直しが続いていた（12レースで結果トップ109回の試算 → 1回あたり十数回）
 
@@ -37,7 +40,7 @@ import time
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fetch_races import Fetcher, JST, VENUES, DATA, OUT as RACES   # noqa: E402
+from fetch_races import Fetcher, JST, VENUES, DATA, OUT as RACES, PageFormatError, check_page   # noqa: E402
 
 RESULTS = os.path.join(DATA, 'results.json')
 PATH = '/JRADB/accessS.html'
@@ -155,6 +158,8 @@ class Run:
         self.left = 0                     # 終わった時点で、その日のうちにそろっていないレースの数（あきらめた分も含む）
         self.blank = {}                   # 場 → 続けて「何も載らないまま発走 GIVE_UP 分後」になったレースの数
         self._top = None                  # この読みのサイクルで読んだ結果トップ（同じサイクルで二度読まない）
+        self.page_error = None            # ページは取れたのに読めなかった（PageFormatError の文。12/10〜）
+        self.shape = []                   # 取得は続けたが、ページの作りが変わったと思われる点（最後に失敗にする。12/10〜）
 
     # ---- データ
     def load(self, today):
@@ -274,7 +279,9 @@ class Run:
             if not ses.get(v):
                 return []
         self.f.memo = {}
-        got = parse_ses(self.f.get(ses[v], post=True, path=PATH))
+        html = self.f.get(ses[v], post=True, path=PATH)
+        got = parse_ses(html)
+        self.check(html, got, f'{self.day} {v} の結果の全レースまとめ')
         newly = []
         for (vv, r), race in races.items():
             if vv != v or r not in got:
@@ -295,6 +302,34 @@ class Run:
                 newly.append(r)
                 self.done_at[(v, r)] = int((self.clock.now() - race['time']).total_seconds() // 60)
         return newly
+
+    def shape_note(self, msg):
+        if msg not in self.shape:
+            self.shape.append(msg)
+
+    def check(self, html, got, where):
+        """全レースまとめの形の確認（12/10〜）。表の馬の行を読めなければ PageFormatError、どの馬も着順・馬番が空なら shape に残す"""
+        rows = [r for x in got.values() for r in x['rows'].values()]
+        try:
+            check_page(html, len(rows), where)
+        except PageFormatError as e:
+            self.page_error = str(e)
+            raise
+        if len(rows) >= 5:
+            for key, label in (('finish', '着順'), ('umaban', '馬番')):
+                if not any(r.get(key) for r in rows):
+                    self.shape_note(f'{where}: どの馬も{label}が読めない（ページの作りが変わった可能性）')
+            if not any(x['date'] and x['venue'] for x in got.values()):
+                self.shape_note(f'{where}: どのレースも日付・場名が読めない（ページの作りが変わった可能性）')
+
+    def check_nothing(self, races):
+        """発走 GIVE_UP 分を過ぎたレースが STOP_BLANK 以上あるのに、その日のクラブ馬の結果が1頭も取れていなければ shape に残す（12/10〜）。
+        結果トップ・開催のページの作りが変わって全レースまとめにたどり着けない時は、読み直しのあとあきらめて正常に終わっていた"""
+        now = self.clock.now()
+        past = [k for k, r in races.items() if now - r['time'] >= timedelta(minutes=GIVE_UP)]
+        if len(past) >= STOP_BLANK and not any(self.entry(h) for r in races.values() for h in r['horses']):
+            self.shape_note(f'{self.day}: 発走{GIVE_UP}分を過ぎたレースが{len(past)}あるのに、結果が1頭も取れなかった'
+                            '（ページの作りの変更か、全場の開催中止の可能性）')
 
     def run(self, until=None, final=False, date=None, auto_start=None):
         """auto_start: --auto の時の起動時刻。終わりの時刻はレースの一覧を読んでから auto_until() で決める（until は使わない）"""
@@ -340,6 +375,7 @@ class Run:
             if left:
                 self.notes.append('仕上げでもそろわなかった: ' + '、'.join(f'{v}{r}R' for v, r in sorted(left)))
             self.left = len(left)
+            self.check_nothing(races)
             return {'pending': len(left)}
         next_try = {k: v['time'] + timedelta(minutes=START_AFTER) for k, v in pending.items()}
         ses, fails = None, 0
@@ -366,6 +402,8 @@ class Run:
                         self.log(f'  {now:%H:%M} {v} {"・".join(f"{r}R" for r in sorted(newly))} を取得')
                         self.flush(f'結果を更新 {v}{"・".join(f"{r}R" for r in sorted(newly))}')
                 fails = 0
+            except PageFormatError:
+                raise   # ページは取れたのに読めない。読み直しても同じなので、その回を止める（12/10〜）
             except Exception as e:
                 # 通信エラーなどでこの回の読みが失敗しても、回ごと止めずに RETRY 分後に読み直す（10/26〜。以前はその場で終了し、
                 # 次の回も起動しなかった）。MAX_FAILS 回続けて失敗したら止める（ブロックされた時などに読み続けないため）
@@ -402,6 +440,7 @@ class Run:
         self.flush('結果を更新', force=True)
         # その日のうちにそろわなかったレース（発走40分後であきらめた分と、まだ読む前の分）。最後の回なら仕上げの回を起動する合図になる
         self.left = sum(1 for r in races.values() if not self.complete(r))
+        self.check_nothing(races)
         return {'pending': len(pending)}
 
 
@@ -509,7 +548,15 @@ def main():
         print(f'::error::結果の取得中にエラー: {e!r}', flush=True)
         run.flush('結果を更新', force=True)
         st, code = {'pending': -1}, 1
-    nxt = next_run(auto, run.capped, after_error, code, st['pending'], run.left)
+    # ページは取れたのに読めなかった時は、代わりの回・仕上げの回を起動しない（読み直しても同じなので。12/10〜）
+    nxt = None if run.page_error else next_run(auto, run.capped, after_error, code, st['pending'], run.left)
+    if run.page_error:
+        print(f'::error::ページの形が変わった可能性があるので止めた（次の回は起動しない）: {run.page_error}', flush=True)
+    for n in run.shape:
+        print(f'::warning::{n}', flush=True)
+    if run.shape and not code:
+        print('::error::結果のページに、作りが変わったと思われる点があった（上の警告を参照）。取れた分は保存した', flush=True)
+        code = 1
     if arg('--pending-flag') and nxt:
         open(arg('--pending-flag'), 'w').write(nxt)
     mins = '、'.join(f'{v}{r}R {m}分' for (v, r), m in sorted(run.done_at.items(), key=lambda kv: (CODE.get(kv[0][0], '99'), kv[0][1])))
@@ -527,6 +574,9 @@ def main():
         if mins:
             L.append(f'- 発走から取得までの分数: {mins}')
         L += [f'- {n}' for n in run.notes]
+        if run.page_error:
+            L.append(f'- **ページの形が変わった可能性があるので止めた（次の回は起動しない）**: {run.page_error}')
+        L += [f'- **ページの形の気づき（最後に失敗にした）**: {n}' for n in run.shape]
         with open(path, 'a', encoding='utf-8') as fp:
             fp.write('\n'.join(L) + '\n')
     return code

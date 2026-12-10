@@ -21,6 +21,8 @@ data/regist.json — 競走馬登録の一覧に載った馬の 馬名・生年�
   python3 tools/fetch_retired.py --offline DIR  # 保存済みHTMLで動作確認（DIR/<cname の / を _ にしたもの>.html）
 
 終了コード: 1 = 入口・各ページの形式が読めない（ページ構造の変更）／通信エラーで読めなかった。それ以外は 0
+  12/10〜: リンクに頭数があるのに表から1頭も読めない日は、その日を保存せずに 1（以前は空の日として保存し、読み直さなかった）。
+  入口に登録日のリンクがない・どの馬も父が読めない・表の頭数がリンクの半分に満たない時は、取れた分を保存して 1
 """
 import argparse, json, os, re, sys
 from datetime import datetime, timedelta
@@ -142,9 +144,10 @@ def entry_page(f, log):
     raise FormatError('入口のページに抹消日のリンクがない')
 
 
-def read_days(f, data, days, parse, max_days, log, label):
+def read_days(f, data, days, parse, max_days, log, label, warn=None):
     """まだ読んでいない日・頭数が変わった日だけ読んで data に入れる。戻り値 [(日付, 頭数)]"""
     new_days = []
+    warn = warn if warn is not None else []   # 取得は続けるが、最後に失敗（終了コード1）にする気づき（12/10〜）
     for ymd, cname, n in days:
         if len(new_days) >= max_days:
             log.append(f'{label}の上限（{max_days}）に達したので {ymd} より前は次回')
@@ -152,6 +155,14 @@ def read_days(f, data, days, parse, max_days, log, label):
         if n is not None and data['counts'].get(ymd) == n:
             continue
         rows = parse(f.get(cname, post=True, path=PATH))
+        if n and not rows:
+            # 頭数が変わらない限り読み直さないので、空のまま保存しない（12/10〜）
+            raise FormatError(f'{label} {ymd}: リンクは{n}頭なのに、表から1頭も読めない')
+        if len(rows) >= 3 and not any(r[-2] for r in rows):   # 父（どの行も最後から2番目）
+            log.append(f'{label} {ymd}: どの馬も父が読めない（ページの作りが変わった可能性）')
+            warn.append(f'{label} {ymd}: どの馬も父が読めない')
+        if n and len(rows) < n / 2:
+            warn.append(f'{label} {ymd}: リンクは{n}頭、表は{len(rows)}頭')
         data['horses'][ymd] = rows
         data['counts'][ymd] = n if n is not None else len(rows)
         new_days.append((ymd, len(rows)))
@@ -196,16 +207,17 @@ def run(f, today=None, clubs=None):
     today = today or now_jst().strftime('%Y-%m-%d')
     clubs = clubs if clubs is not None else fr.load_clubs()
     ret, reg = load(OUT), load(REG_OUT)
-    log = []
+    log, warn = [], []
     html = entry_page(f, log)
     rdays, gdays = parse_entry(html, DAY_LINK), parse_entry(html, REG_LINK)
-    new_ret = read_days(f, ret, rdays, lambda h: [[r['name'], r['sire'], r['dam']] for r in parse_day(h)], MAX_DAYS, log, '抹消日')
+    new_ret = read_days(f, ret, rdays, lambda h: [[r['name'], r['sire'], r['dam']] for r in parse_day(h)], MAX_DAYS, log, '抹消日', warn)
     if gdays:
         new_reg = read_days(f, reg, gdays, lambda h: [[r['name'], r['birth'], r['club'], r['sire'], r['dam']] for r in parse_regist(h, clubs)],
-                            MAX_DAYS, log, '登録日')
+                            MAX_DAYS, log, '登録日', warn)
     else:
         new_reg = []
         log.append('入口のページに登録日のリンクがない（ページの形が変わった？ 抹消一覧だけ更新した）')
+        warn.append('入口のページに登録日のリンクがない')
     limit = (datetime.strptime(today, '%Y-%m-%d') - timedelta(days=KEEP_DAYS)).strftime('%Y-%m-%d')
     ch_ret = prune(ret, limit) or bool(new_ret)
     ch_reg = prune(reg, limit) or bool(new_reg)
@@ -214,7 +226,7 @@ def run(f, today=None, clubs=None):
         log.append(f'再登録のため抹消一覧から外した: {name}（{d} 抹消 → {rd} 登録）')
     ch_ret = ch_ret or bool(removed)
     return ret, reg, {'retired': ch_ret, 'regist': ch_reg}, {
-        'new_days': new_ret, 'new_reg': new_reg, 'log': log, 'listed': len(rdays), 'listed_reg': len(gdays), 'removed': removed}
+        'new_days': new_ret, 'new_reg': new_reg, 'log': log, 'listed': len(rdays), 'listed_reg': len(gdays), 'removed': removed, 'warn': warn}
 
 
 def write(data, path=None):
@@ -243,7 +255,7 @@ def main():
     a = ap.parse_args()
     f = fr.Fetcher(offline=a.offline)
     code, ret = 0, None
-    info = {'new_days': [], 'new_reg': [], 'log': [], 'listed': 0, 'listed_reg': 0, 'removed': []}
+    info = {'new_days': [], 'new_reg': [], 'log': [], 'listed': 0, 'listed_reg': 0, 'removed': [], 'warn': []}
     try:
         ret, reg, changed, info = run(f)
         if changed['retired']:
@@ -258,6 +270,11 @@ def main():
         clubn = sum(1 for d, n in info['new_reg'] for r in reg['horses'].get(d, []) if r[2])
         if info['new_reg']:
             result += f'／新しく登録された馬のうちクラブ馬 {clubn}頭'
+        if info['warn']:
+            # 取れた分は保存したうえで失敗にする（12/10〜）
+            code = 1
+            result += '／ページの作りが変わった可能性: ' + '、'.join(info['warn'])
+            print('::error::登録抹消・競走馬登録のページに、作りが変わったと思われる点があった: ' + '、'.join(info['warn']), flush=True)
     except FormatError as e:
         code, result = 1, f'形式が読めない: {e}'
     except RuntimeError as e:   # Fetcher が3回取り直しても読めなかった

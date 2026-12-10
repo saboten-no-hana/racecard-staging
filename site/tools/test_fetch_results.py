@@ -454,6 +454,56 @@ class TestFetchResults(unittest.TestCase):
         self.assertEqual([h['horseId'] for h in self.results()['horses']], ['2024000004'])
         self.assertEqual(run.errors, 1)
 
+    # ---- ページの形の確認（12/10〜）
+    def test_page_format_stops(self):
+        """全レースまとめは取れたのに表の馬の行を読めない → 読み直さずにその回を止める"""
+        c = FakeClock('07:40'); j = self.three_races(c)
+        real = j.get
+        j.get = lambda cname, post=False, path='': real(cname, post, path).replace('race_result_unit', 'race_unit') if cname.startswith('pw01ses') else real(cname, post, path)
+        run = fx.Run(j, c, None, log=self.logs.append)
+        with self.assertRaises(fx.PageFormatError):
+            run.run(until=c.now().replace(hour=13, minute=10))
+        self.assertIn('13頭いるのに、0頭しか読めなかった', run.page_error)
+        self.assertEqual(sum(1 for x in j.requests if x.startswith('pw01ses')), 1)
+        self.assertEqual(c.now().strftime('%H:%M'), '10:18')
+
+    def test_page_fields_missing(self):
+        """どの馬も着順が読めない → 取得は続け、最後に失敗にする気づきを残す"""
+        import re
+        c = FakeClock('07:40'); j = self.three_races(c)
+        real = j.get
+        j.get = lambda cname, post=False, path='': re.sub(r'<td class="place">.*?</td>', '<td class="place"></td>', real(cname, post, path)) \
+            if cname.startswith('pw01ses') else real(cname, post, path)
+        run = fx.Run(j, c, None, log=self.logs.append)
+        run.run(until=c.now().replace(hour=13, minute=10))
+        self.assertTrue(any('どの馬も着順が読めない' in n for n in run.shape))
+        self.assertIsNone(run.page_error)
+
+    def test_nothing_obtained(self):
+        """発走40分を過ぎたレースが2つ以上あるのに結果が1頭も取れない（結果トップに最後まで載らない）→ 気づきを残す。
+        1つの場の中止だけなら残さない"""
+        self.write_races([horse('05', 1, '2024000001', '10:05'), horse('05', 2, '2024000002', '10:35')], days=[{'date': DAY, 'venues': ['東京']}])
+        c = FakeClock('07:40'); j = FakeJRA(c, {})
+        run = fx.Run(j, c, None, log=self.logs.append)
+        run.run(until=c.now().replace(hour=18))
+        self.assertTrue(any('結果が1頭も取れなかった' in n for n in run.shape))
+        c, j = self.cancel_day()
+        run = fx.Run(j, c, None, log=self.logs.append)
+        run.run(until=c.now().replace(hour=18))
+        self.assertEqual(run.shape, [])
+
+    def test_main_page_format_no_next_run(self):
+        """main(): ページの形が変わった可能性で止まった時は失敗にし、代わりの回を起動しない（読み直しても同じなので）"""
+        flag = os.path.join(self.tmp.name, 'pending')
+        def fake_run(self_, **kw):
+            self_.page_error = 'テスト'
+            raise fx.PageFormatError('テスト')
+        with mock.patch.object(fx.Run, 'run', fake_run), \
+                mock.patch.object(sys, 'argv', ['fetch_results.py', '--auto', '--pending-flag', flag, '--offline', self.tmp.name]), \
+                mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': ''}), mock.patch('builtins.print'):
+            self.assertEqual(fx.main(), 1)
+        self.assertFalse(os.path.exists(flag))
+
     def test_next_run(self):
         """次の回の起動: 時間切れで残りがあれば残りの数、失敗で止まったら error（代わりの回がまた止まったら起動しない）"""
         self.assertEqual(fx.next_run(True, True, False, 0, 5), '5')     # 時間切れ
