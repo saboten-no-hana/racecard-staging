@@ -212,8 +212,20 @@ def parse_rows(table):
 def parse_race_tables(html):
     soup = BeautifulSoup(html, 'html.parser')
     races = []
+    headers = soup.select('.race_header')
+    tables = [t for t in soup.select('table') if t.select_one('td.horse')]
     for table in soup.select('table'):
         cap = table.select_one('caption .race_header')
+        if not cap:
+            # 12/10〜 JRA のページの作りが変わり、見出し（.race_header）が表の caption から外に出た（caption は「出走馬一覧 1レース」「出馬表」だけ）。
+            # - 全レースまとめ: ul.syutsuba_unit_list > li の中に div.simple > .race_header と table が並ぶ。
+            #   表を1つだけ含む li の中の見出しを使う（別のレースの見出しを拾わないように）
+            # - 個別レースの出馬表: 見出しも馬の表もページに1つずつ（li には入っていない）
+            li = table.find_parent('li')
+            if li is not None and len(li.select('table')) == 1:
+                cap = li.select_one('.race_header')
+            elif len(headers) == 1 and tables == [table]:
+                cap = headers[0]
         if not cap:
             continue
         info = parse_header(cap)

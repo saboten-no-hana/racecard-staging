@@ -154,6 +154,35 @@ class TestFetch(Base):
         rows = fr.parse_rows(BeautifulSoup(html, 'html.parser').select_one('table'))
         self.assertEqual([h['jockey'] for h in rows], ['A.プーシャン', '▲ リンク ナシ', ''])
 
+    HEADER = ('<div class="race_header"><div class="date_line"><div class="inner">'
+              '<div class="cell date">2026年12月12日（土曜） 5回中山3日</div><div class="cell time">発走時刻：<strong>{t}</strong></div></div></div>'
+              '<div class="race_title"><div class="race_number"><img alt="{r}レース" src="x.png"/></div>'
+              '<h2><span class="race_name">{name}</span></h2><div class="type"><div class="cell class">未勝利</div>'
+              '<div class="cell course">1,200<span class="unit">メートル</span><span class="detail">（ダート・右）</span></div></div></div></div>')
+    ROW = ('<tr><td class="waku"></td><td class="num"></td>'
+           '<td class="horse"><a href="/JRADB/accessU.html?CNAME=pw01dud00{hid}/AA">{name}</a></td>'
+           '<td class="age">牝2</td><td class="weight">55.0<span>kg</span></td><td class="jockey"><a href="#">騎手 {n}</a></td></tr>')
+
+    def test_layout_1210_all_races(self):
+        """12/10〜 の全レースまとめ: 見出しが caption の外（li の中で表と並ぶ）。レースごとに自分の li の見出しを使う"""
+        lis = ''.join(f'<li><div class="simple">{self.HEADER.format(t=t, r=r, name=nm)}</div>'
+                      f'<table class="basic"><caption class="sr-only">出走馬一覧 {r}レース</caption><tbody>'
+                      f'{self.ROW.format(hid=f"20241000{r:02d}", name=f"ウマ{r}", n=r)}</tbody></table></li>'
+                      for r, t, nm in ((1, '9時55分', '2歳未勝利'), (2, '10時25分', '黒松賞')))
+        races = fr.parse_race_tables(f'<div class="all_race"><ul class="syutsuba_unit_list">{lis}</ul></div>')
+        self.assertEqual([(r['r'], r['time'], r['raceName'], r['date'], r['venue'], r['dist'], r['surface']) for r in races],
+                         [(1, '09:55', '2歳未勝利', '2026-12-12', '中山', 1200, 'ダ'), (2, '10:25', '黒松賞', '2026-12-12', '中山', 1200, 'ダ')])
+        self.assertEqual([[(h['horseId'], h['name'], h['sexAge'], h['weight'], h['jockey']) for h in r['horses']] for r in races],
+                         [[('2024100001', 'ウマ1', '牝2', '55.0', '騎手 1')], [('2024100002', 'ウマ2', '牝2', '55.0', '騎手 2')]])
+
+    def test_layout_1210_single_race(self):
+        """12/10〜 の個別レースの出馬表: 見出しも馬の表もページに1つずつで、li に入っていない（過去の成績の表などは読まない）"""
+        html = (f'<div>{self.HEADER.format(t="16時15分", r=12, name="3歳以上2勝クラス")}</div>'
+                f'<div><table class="basic"><caption>出馬表</caption><tbody>{self.ROW.format(hid="2021105253", name="ウマ", n=1)}</tbody></table></div>'
+                '<div><table><tbody><tr><td>払戻</td></tr></tbody></table></div>')
+        races = fr.parse_race_tables(html)
+        self.assertEqual([(r['r'], r['time'], len(r['horses'])) for r in races], [(12, '16:15', 1)])
+
     def test_club_horses_only_and_fields(self):
         """クラブ名義の馬だけを出力し、性齢・斤量・馬番も入る。個人馬主の名前は保存しない"""
         jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 11, 'umaban': True,
