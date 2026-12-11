@@ -158,7 +158,7 @@ def horse_rows(html):
     """ページの表で、馬のページへのリンク（pw01dud）を含む行の数と、ページ全体の馬のリンクの頭数。
     読み取り処理（td.horse・見出しの場所など）によらない数え方で、読めた頭数と比べる"""
     soup = BeautifulSoup(html, 'html.parser')
-    rows = sum(1 for tr in soup.select('table tr') if tr.find('a', href=re.compile('pw01dud')))
+    rows = sum(1 for t in entry_tables(soup) for tr in t.select('tr') if tr.find('a', href=re.compile('pw01dud')))
     return rows, len(set(re.findall(r'pw01dud\d{2}(\d{10})', html)))
 
 
@@ -275,12 +275,17 @@ def parse_rows(table):
         horses.append(h)
     return horses
 
+def entry_tables(soup):
+    """出走馬の表だけ。重賞の個別レースの出馬表には「過去5年の成績」の表（div.backnumber_block、td.horse つき）もあるので除く
+    （12/11 の阪神JFで確認。除かないと、表が2つあるので見出しを決められず0頭と読み、形の確認で取得ごと止めていた）"""
+    return [t for t in soup.select('table') if not t.find_parent(class_=re.compile('backnumber'))]
+
 def parse_race_tables(html):
     soup = BeautifulSoup(html, 'html.parser')
     races = []
     headers = soup.select('.race_header')
-    tables = [t for t in soup.select('table') if t.select_one('td.horse')]
-    for table in soup.select('table'):
+    tables = [t for t in entry_tables(soup) if t.select_one('td.horse')]
+    for table in entry_tables(soup):
         cap = table.select_one('caption .race_header')
         if not cap:
             # 12/10〜 JRA のページの作りが変わり、見出し（.race_header）が表の caption から外に出た（caption は「出走馬一覧 1レース」「出馬表」だけ）。

@@ -587,6 +587,43 @@ class TestModes(Base):
         with self.assertRaises(fr.PageFormatError):
             fr.parse_checked(html.replace('<table>', '<div>').replace('</table>', '</div>').replace('<tr>', '<p>').replace('</tr>', '</p>'), 'テスト')
 
+    BACKNUMBER = ('<div class="backnumber_block mt40"><table class="basic narrow-xy"><caption>過去5年の成績</caption><tbody>'
+                  + ''.join(f'<tr><td class="year">202{i}</td><td class="horse"><a href="/JRADB/accessU.html?CNAME=pw01dud00201{i}000001/AA">カコノカチウマ{i}</a></td>'
+                            f'<td class="jockey"><a href="#">騎手</a></td></tr>' for i in range(5))
+                  + '</tbody></table></div>')
+
+    def new_layout(self, html):
+        """12/10〜 の作り: 見出し（.race_header）を表の caption の外に出す"""
+        import re
+        m = re.search(r'<caption>(.*?)</caption>', html)
+        return m.group(1) + html.replace(m.group(0), '<caption class="sr-only">出馬表</caption>')
+
+    def test_detail_with_backnumber(self):
+        """重賞の個別レースの出馬表（馬番つき）には「過去5年の成績」の表もある → その表は数えず、出走馬の表だけ読む
+        （12/11 の阪神JFで確認。以前は表が2つあるので見出しを決められず0頭と読み、形の確認で取得ごと止めていた）"""
+        jra = self.twelve(umaban=True)
+        html = self.new_layout(jra.table(jra.races[0], True)) + self.BACKNUMBER
+        fr.shape_notes.clear()
+        races = fr.parse_checked(html, 'テスト')
+        self.assertEqual(len(races), 1)
+        self.assertEqual(races[0]['r'], 1)
+        self.assertEqual(len(races[0]['horses']), len(jra.races[0]['horses']))
+        self.assertTrue(all(h['owner'] and h['umaban'] and h['waku'] for h in races[0]['horses']))
+        self.assertEqual(fr.shape_notes, [])
+        self.assertEqual(fr.horse_rows(html)[0], len(jra.races[0]['horses']))   # 過去5年の成績の行は数えない
+
+    def test_umaban_day_with_graded_race(self):
+        """馬番の出た日: 個別レースのページ（新しい作り・過去5年の成績つき）で馬主名を確かめて、全レースを保存する"""
+        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': r, 'umaban': True,
+                        'horses': [(f'20210000{r:02d}', f'クラブウマ{"アイウエオカキクケコサシス"[r - 1]}', CARROT, ''),
+                                   (f'20220000{r:02d}', f'コジンウマ{"アイウエオカキクケコサシス"[r - 1]}', '個人', '')]} for r in range(1, 13)])
+        self.mangle(jra, lambda h: self.new_layout(h) + self.BACKNUMBER, prefix='pw01dde')
+        code, data, _ = self.run_main(jra, [])
+        self.assertEqual(code, 0, self.log)
+        self.assertEqual(len(data['horses']), 12)
+        self.assertTrue(all(h['umaban'] and h['waku'] for h in data['horses']))
+        self.assertNotIn('ページの作りが変わった', self.log)
+
     def test_umaban_never_appears(self):
         """馬番の見張りで、締め切りまで翌日の馬番を1頭も読めない → 失敗にする（12/10〜。以前は 0）"""
         jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': False, 'horses': [('2020000002', 'クラブノママ', CARROT, '')]}])
