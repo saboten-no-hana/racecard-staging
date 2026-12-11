@@ -6,7 +6,7 @@
    利用者のデータ（★・入力内容）は扱わない（localStorage のまま） */
 const STATIC = 'racecard-static-v1';
 const PAGES = 'racecard-pages-v2';  // v2（11/18〜）: v1 に残っている番号なしの古い card-core.js を、入れ直しの時に消すため
-const PRECACHE_PAGES = ['./', 'index.html', 'result/', 'clubs.js', 'silks-shapes.js', 'qr.js', 'card-core.js?v=20261106', 'manifest.webmanifest'];  // result/ は結果カード（10/24〜）
+const PRECACHE_PAGES = ['./', 'index.html', 'result/', 'clubs.js', 'silks-shapes.js', 'qr.js', 'card-core.js?v=20261211', 'manifest.webmanifest'];  // result/ は結果カード（10/24〜）
 const PRECACHE_STATIC = ['fonts/ipaexg.ttf', 'icon.svg'];
 
 self.addEventListener('install', e => {

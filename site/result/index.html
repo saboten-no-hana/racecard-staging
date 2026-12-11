@@ -345,12 +345,12 @@ a.inl{color:var(--accent);font-weight:700}
 
 <script src="silks-shapes.js"></script>
 <script src="clubs.js"></script>
-<script src="card-core.js?v=20261106"></script>
+<script src="card-core.js?v=20261211"></script>
 <script>
 (() => {
 /* 結果カード（10/24〜）。描画の部品は出走カードと共通の card-core.js から読み込み、結果の1行（右端に大きく着順・その上に人気＝B案）だけをここで描く。
    保存データは racecard.result.v1。出走カードの racecard.v2 は読むだけで書き換えない（★と、出走カードに入れた馬を取り込むため） */
-const { F, CLUBS, COLORS, clubById, WD, THEMES, DEFAULT_CUSTOM, customTheme, customReadability, pad2, clamp, parseDate, clubLabel, silksSpec, silksImgSrc, silksHex, rr, ls, fit, drawSilks, drawSilksImg, drawBg, venueRanker, entriesOf, GAP, DAY, VEN, layoutOf, drawVenue, drawDay, drawNameNoCut, drawNamedOnSilks, showKg, kgText, rangeText, loadImg } = window.RCCore;
+const { F, CLUBS, COLORS, clubById, WD, THEMES, DEFAULT_CUSTOM, customTheme, customReadability, pad2, clamp, parseDate, clubLabel, silksSpec, silksImgSrc, silksHex, rr, ls, fit, drawBlockVenue, drawSilks, drawSilksImg, drawBg, venueRanker, entriesOf, GAP, DAY, VEN, layoutOf, drawVenue, drawDay, drawNameNoCut, drawNamedOnSilks, showKg, kgText, rangeText, loadImg } = window.RCCore;
 const COLOR_NAMES = Object.keys(COLORS);
 const BODY_PATTERNS = [['plain','無地'],['wa1','一本輪'],['wa2','二本輪'],['wa3','三本輪'],['ichimonji','一文字（胴と袖）'],['obi','帯'],['yamagatawa1','山形一本輪'],['yamagata','山形二本輪'],['yamagata3','山形三本輪'],['yamagata1','山形一文字（胴と袖）'],['yamagataobi','山形帯'],['hishiyamagata','菱山形'],['kyoshi','鋸歯形（胴と袖）'],['tasuki','襷'],['jujitasuki','十字襷'],['tate','縦縞'],['check','格子'],['genroku','元禄'],['diamond','ダイヤモンド'],['uroko','うろこ'],['igeta','井桁絣'],['dots','玉霰'],['stars','星散'],['janome','蛇目散'],['zenigata','銭形散']];
 const SLEEVE_PATTERNS = [['plain','無地'],['wa1','一本輪'],['wa2','二本輪'],['wa3','三本輪'],['yamagatawa1','山形一本輪'],['yamagata','山形二本輪'],['yamagata3','山形三本輪'],['hishiyamagata','菱山形'],['tate','縦縞'],['check','格子'],['genroku','元禄'],['diamond','ダイヤモンド'],['uroko','うろこ'],['igeta','井桁絣'],['dots','玉霰'],['stars','星散'],['janome','蛇目散'],['zenigata','銭形散']];
@@ -404,7 +404,7 @@ function drawResultRow(ctx,x,y,w,h,hr,T,S,imgs){
   const ip=h*.11, bh=h*.62, by=y+(h-bh)/2, bw=h*.5; let nx=x+ip;
   /* レース番号ブロック（出走カードと同じ） */
   rr(ctx,nx,by,bw,bh,h*.06); ctx.fillStyle=T.chipBg; ctx.fill(); ctx.fillStyle=T.chipFg; ctx.textAlign='center'; ctx.textBaseline='alphabetic';
-  if(hr.venue){ const f=fit(ctx,hr.venue,900,F.body,bh*.24,bw*.86); ctx.fillText(f.t,nx+bw/2,by+bh*.34); }
+  if(hr.venue) drawBlockVenue(ctx,hr.venue,bh*.24,nx+bw/2,by+bh*.34,bw*.86); /* 長い場名は縮めて詰める（12/11〜） */
   if(hr.r){ let ns=Math.round(bh*.5); const num=String(hr.r), base=by+bh*.86;
     const W2=()=>{ ctx.font=`700 ${ns}px ${F.num}`; const w2=ctx.measureText('12').width; ctx.font=`700 ${Math.round(ns*.5)}px ${F.num}`; return w2+ctx.measureText('R').width+1; };
     while(W2()>bw*.86&&ns>8) ns--; ctx.font=`700 ${ns}px ${F.num}`; const nw=ctx.measureText(num).width; ctx.font=`700 ${Math.round(ns*.5)}px ${F.num}`; const rw=ctx.measureText('R').width;

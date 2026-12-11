@@ -83,6 +83,16 @@ function fit(ctx,text,weight,family,size,maxW,minRatio=0.62){
   if(ctx.measureText(t).width>maxW){ let a=Array.from(t); while(a.length>1 && ctx.measureText(a.join('')+'…').width>maxW) a.pop(); t=a.join('')+'…'; }
   return {t,s};
 }
+/* レース番号ブロックの場名（12/11〜、私の指定）: 長い場名（地方・海外の手入力）は「…」で切らず、文字を0.5倍まで小さくし、
+   それでも入らなければ横に詰めて描く（drawNameNoCut と同じ詰め方、最小7px・幅は2.5分の1まで）。それでも入らない時だけ「…」。JRA の2文字の場名は今までどおり */
+function drawBlockVenue(ctx,t,size,cx,base,maxW){
+  let s=Math.round(size); const min=Math.max(7,Math.round(size*.5));
+  ctx.font=`900 ${s}px ${F.body}`; let w=ctx.measureText(t).width;
+  while(w>maxW && s>min){ s--; ctx.font=`900 ${s}px ${F.body}`; w=ctx.measureText(t).width; }
+  if(w>maxW*2.5){ const a=Array.from(t); while(a.length>1 && ctx.measureText(a.join('')+'…').width>maxW*2.5) a.pop(); t=a.join('')+'…'; w=ctx.measureText(t).width; }
+  if(w<=maxW){ ctx.fillText(t,cx,base); return; }
+  ctx.save(); ctx.translate(cx,base); ctx.scale(maxW/w,1); ctx.fillText(t,0,0); ctx.restore();
+}
 function mulberry(a){ return ()=>{ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
 
 /* ---------- 勝負服（手描き） ----------
@@ -396,7 +406,7 @@ function drawRow(ctx,x,y,w,h,hr,T,S,imgs){
   // venue + race number (always shown)
   rr(ctx,bx,by,bw,bh,h*.06); ctx.fillStyle=T.chipBg; ctx.fill();
   ctx.fillStyle=T.chipFg; ctx.textAlign='center'; ctx.textBaseline='alphabetic';
-  if(showVenue && hr.venue){ const f=fit(ctx,hr.venue,900,F.body,bh*.24,bw*.86); ctx.fillText(f.t,bx+bw/2,by+bh*.34); }
+  if(showVenue && hr.venue) drawBlockVenue(ctx,hr.venue,bh*.24,bx+bw/2,by+bh*.34,bw*.86);
   if(hr.r){ let ns=Math.round(bh*(showVenue?.5:.62)); const base=by+bh*(showVenue?.86:.74), num=String(hr.r); let nw, rw;
     const measure=()=>{ ctx.font=`700 ${ns}px ${F.num}`; nw=ctx.measureText(num).width; ctx.font=`700 ${Math.round(ns*.5)}px ${F.num}`; rw=ctx.measureText('R').width; };
     const fitW=()=>{ ctx.font=`700 ${ns}px ${F.num}`; const w=ctx.measureText('12').width; ctx.font=`700 ${Math.round(ns*.5)}px ${F.num}`; return w+ctx.measureText('R').width+1; };
@@ -527,5 +537,5 @@ function rangeText(horses){
 const imgCache={};
 function loadImg(src){ if(imgCache[src]) return Promise.resolve(imgCache[src]); return new Promise(r=>{ const i=new Image(); i.onload=()=>{imgCache[src]=i;r(i);}; i.onerror=()=>r(null); i.src=src; }); }
 
-window.RCCore = { IPA, F, CLUBS, COLORS, clubById, SIZES, WD, WD_EN, WAKU, DEFAULT_SILKS, THEMES, DEFAULT_CUSTOM, hexRgb, rgbHex, mix, luminance, customTheme, contrast, imageAvgHex, customReadability, pad2, STATUS_LABEL, runCount, clamp, parseDate, clubLabel, silksSpec, silksImgSrc, silksHex, rr, ls, fit, mulberry, SHAPES, OUTLINE, BODY_CLIP, SEAM, SLEEVE_AXIS, SPAN_KEYS, ALIAS, ARM_FROM_REF, _p2d, p2d, p2dAll, star, drawRefPattern, drawSleeveMotif, drawSilks, drawSilksImg, drawBg, VENUE_ORDER, EAST_MAIN, WEST_MAIN, num, venueRanker, entriesOf, GAP, DAY, VEN, colUnits, bandsOf, ROW_PREF, headerTop, flowCols, layoutOf, bandUnits, splitRows, drawVenue, drawDay, drawRow, infoPlan, infoLines, drawNameNoCut, showKg, NAMED_LABEL, namedBadgeW, drawNamedBadge, drawNamedOnSilks, kgText, rangeText, imgCache, loadImg };
+window.RCCore = { IPA, F, CLUBS, COLORS, clubById, SIZES, WD, WD_EN, WAKU, DEFAULT_SILKS, THEMES, DEFAULT_CUSTOM, hexRgb, rgbHex, mix, luminance, customTheme, contrast, imageAvgHex, customReadability, pad2, STATUS_LABEL, runCount, clamp, parseDate, clubLabel, silksSpec, silksImgSrc, silksHex, rr, ls, fit, drawBlockVenue, mulberry, SHAPES, OUTLINE, BODY_CLIP, SEAM, SLEEVE_AXIS, SPAN_KEYS, ALIAS, ARM_FROM_REF, _p2d, p2d, p2dAll, star, drawRefPattern, drawSleeveMotif, drawSilks, drawSilksImg, drawBg, VENUE_ORDER, EAST_MAIN, WEST_MAIN, num, venueRanker, entriesOf, GAP, DAY, VEN, colUnits, bandsOf, ROW_PREF, headerTop, flowCols, layoutOf, bandUnits, splitRows, drawVenue, drawDay, drawRow, infoPlan, infoLines, drawNameNoCut, showKg, NAMED_LABEL, namedBadgeW, drawNamedBadge, drawNamedOnSilks, kgText, rangeText, imgCache, loadImg };
 })();
