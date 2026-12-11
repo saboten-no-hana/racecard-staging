@@ -222,6 +222,18 @@ class TestPages(unittest.TestCase):
                     self.assertIn('10:12ごろ', text)
                 self.assertEqual(errors, [])
 
+    def test_setsu_exception(self):
+        """節の例外（12/11〜）: 2027年の 1/4（月）・1/5（火）は同じ節。1/5 には 1/4 の馬を「先週までの馬」にせず、1/6 からは両方を出す。
+        12/27 の馬は 1/4 から「先週までの馬」"""
+        st = card_state(3, '4:5')
+        for h, d in zip(st['horses'], ('2026-12-27', '2027-01-04', '2027-01-05')):
+            h['date'] = d
+        for now, n in (('2027-01-04T12:00:00+09:00', 1), ('2027-01-05T12:00:00+09:00', 1), ('2027-01-06T12:00:00+09:00', 3)):
+            with self.subTest(now=now):
+                page, errors = self.open('', {'racecard.v2': st}, now=now)
+                self.assertIn(f'先週までの馬が {n}頭 残っています', page.inner_text('#p-banners'))
+                self.assertEqual(errors, [])
+
     def test_phone_width(self):
         for path in ('', 'result/'):
             with self.subTest(path=path or 'index'):
