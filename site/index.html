@@ -570,7 +570,7 @@ function cardHTML(h,open){
     <div class="g g3b">
       <label class="fld"><span>騎手</span><input type="text" id="jockey-${id}" data-f="jockey" value="${esc(h.jockey)}"></label>
       <label class="fld"><span>枠（金曜以降）</span><select id="waku-${id}" data-f="waku">${opt(waku,h.waku)}</select></label>
-      <label class="fld"><span>馬番（金曜以降）</span><input type="number" id="uma-${id}" data-f="umaban" min="1" max="18" inputmode="numeric" value="${esc(h.umaban)}"></label>
+      <label class="fld"><span>馬番（金曜以降）</span><input type="number" id="uma-${id}" data-f="umaban" min="1" max="99" inputmode="numeric" value="${esc(h.umaban)}"></label>
     </div>
     <div class="g g2">
       <label class="fld"><span>性齢</span><input type="text" id="sa-${id}" data-f="sexAge" placeholder="牡4" value="${esc(h.sexAge||'')}"></label>
