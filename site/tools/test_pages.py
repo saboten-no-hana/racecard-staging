@@ -95,7 +95,7 @@ class TestPages(unittest.TestCase):
         cls.pw.stop()
         cls.tearDownServer()
 
-    def open(self, path, storage, width=1280, mobile=False):
+    def open(self, path, storage, width=1280, mobile=False, now=NOW, races=RACES, status=None):
         ctx = self.browser.new_context(viewport={'width': width, 'height': 900}, has_touch=mobile, is_mobile=mobile,
                                        timezone_id='Asia/Tokyo', locale='ja-JP')
         self.addCleanup(ctx.close)
@@ -107,10 +107,13 @@ class TestPages(unittest.TestCase):
         def fulfill(body):   # 引数が2つの関数は Playwright が (route, request) で呼ぶので、1つにする
             text = json.dumps(body, ensure_ascii=False)
             return lambda r: r.fulfill(status=200, content_type='application/json', body=text)
-        for name, body in (('races', RACES), ('results', RESULTS), ('retired', RETIRED)):
+        for name, body in (('races', races), ('results', RESULTS), ('retired', RETIRED)):
             page.route(f'**/data/{name}.json', fulfill(body))
-        page.route('**/data/status.json', lambda r: r.fulfill(status=404, body=''))
-        page.clock.install(time=NOW)
+        if status:
+            page.route('**/data/status.json', fulfill(status))
+        else:
+            page.route('**/data/status.json', lambda r: r.fulfill(status=404, body=''))
+        page.clock.install(time=now)
         init = ''.join(f'localStorage.setItem({json.dumps(k)}, {json.dumps(json.dumps(v, ensure_ascii=False))});' for k, v in storage.items())
         page.add_init_script("if(!sessionStorage.getItem('_init')){sessionStorage.setItem('_init','1');" + init + '}')
         page.goto(self.base + path)
@@ -196,6 +199,27 @@ class TestPages(unittest.TestCase):
             with self.subTest(handle=handle):
                 page, errors = self.open('result/', {'racecard.v2': card_state(2, '4:5', handle)})
                 self.assertEqual(page.input_value('#s-handle'), want)
+                self.assertEqual(errors, [])
+
+    def test_umaban_getting(self):
+        """金曜の馬番の取得中（status.json の kind umaban）は「馬番が発表されました。…取得中」を出し、自動の読み直しのボタンも出す（12/11〜）。
+        取得中でなければ「馬番の発表待ち」、木曜の「集計中」（kind なし）は馬番の日には出さない"""
+        races = {**RACES, 'horses': [{**h, 'waku': '', 'umaban': ''} for h in RACES['horses']]}
+        now = '2026-11-13T10:08:00+09:00'
+        st = {'state': 'collecting', 'kind': 'umaban', 'dates': ['2026-11-14'], 'since': '2026-11-13T10:07:30+09:00',
+              'eta': '2026-11-13T10:12:00+09:00', 'pages': 50}
+        for status, want, ng in ((st, '11/14(土) の馬番が発表されました。', '発表待ち'),
+                                 (None, '11/14(土) の馬番の発表待ち', '取得中'),
+                                 ({**st, 'kind': None}, '11/14(土) の馬番の発表待ち', '取得中'),
+                                 ({**st, 'dates': ['2026-11-15']}, '11/14(土) の馬番の発表待ち', '取得中')):
+            with self.subTest(status=status and status.get('kind'), dates=status and status['dates']):
+                page, errors = self.open('', {}, now=now, races=races, status=status)
+                text = page.inner_text('#p-state')
+                self.assertIn(want, text)
+                self.assertNotIn(ng, text)
+                self.assertEqual(page.locator('#p-reload').count(), 1)
+                if status is st:
+                    self.assertIn('10:12ごろ', text)
                 self.assertEqual(errors, [])
 
     def test_phone_width(self):

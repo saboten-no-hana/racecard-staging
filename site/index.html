@@ -807,12 +807,12 @@ $('#picker').addEventListener('click',e=>{ const b=e.target.closest('button[data
 function jstNow(){ const d=new Date(Date.now()+9*3600e3); return {ymd:`${d.getUTCFullYear()}-${pad2(d.getUTCMonth()+1)}-${pad2(d.getUTCDate())}`, wd:d.getUTCDay(), min:d.getUTCHours()*60+d.getUTCMinutes(), m:d.getUTCMonth()+1, d:d.getUTCDate()}; }
 function prevDay(s){ const [y,m,d]=s.split('-').map(Number), t=new Date(Date.UTC(y,m-1,d-1)); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth()+1)}-${pad2(t.getUTCDate())}`; }
 function raceState(){
-  const N=jstNow(), yearEnd=(N.m===12&&N.d>=28)||(N.m===1&&N.d<=7);
+  const N=jstNow(), yearEnd=(N.m===12&&N.d>=28)||(N.m===1&&N.d<=6);
   const days=(RACES.days||[]).map(d=>d.date).filter(d=>d>=N.ymd).sort();
   if(!days.length){
     /* 出走確定を見つけて集計している間（10/29〜）。見込み時刻を40分過ぎたら（取得が止まった時など）元の表示に戻す */
     const st=STATUS, eta=st&&Date.parse(st.eta);
-    if(st&&st.state==='collecting'&&(st.dates||[]).some(d=>d>N.ymd)&&eta&&Date.now()<eta+40*60e3&&Date.now()>Date.parse(st.since)-10*60e3){
+    if(st&&st.state==='collecting'&&st.kind!=='umaban'&&(st.dates||[]).some(d=>d>N.ymd)&&eta&&Date.now()<eta+40*60e3&&Date.now()>Date.parse(st.since)-10*60e3){
       const t=new Date(eta+9*3600e3), left=eta-Date.now();
       return {wait:true,reload:true,html:'<b>出走確定が発表されました。</b>クラブ馬を集計中です（'+(left>60e3?`<b>${pad2(t.getUTCHours())}:${pad2(t.getUTCMinutes())}ごろ</b>載る見込み`:'まもなく載ります')+'）'}; }
     if(yearEnd) return {wait:true,html:'年末年始は開催日・発表時刻が不規則です。出馬表が発表されると30分ほどで載ります（集計中は載る見込みの時刻をここに出します）。'};
@@ -827,8 +827,13 @@ function raceState(){
   if(fixed.length) parts.push(`<b>${fixed.map(md).join('・')}</b> は枠順・馬番まで確定。`);
   else parts.push('出走確定（枠順は未定）。');
   let wait=false, reload=false;
+  /* 翌日の馬番を取得している間（12/11〜。木曜の「集計中」と同じ。取得側が data/status.json に kind:'umaban' で書く）。見込みを40分過ぎたら元の表示 */
+  const st=STATUS, eta=st&&Date.parse(st.eta);
+  const getting=d=>!!(st&&st.state==='collecting'&&st.kind==='umaban'&&(st.dates||[]).includes(d)&&eta&&Date.now()<eta+40*60e3&&Date.now()>Date.parse(st.since)-10*60e3);
   open.forEach(d=>{ const pd=prevDay(d), u=umaOf(d);
-    if(u==='part'&&pd<=N.ymd){ parts.push(`${md(d)} の馬番を反映中です（一部のレースのみ）。`); wait=reload=true; }
+    if(pd===N.ymd&&getting(d)){ const t=new Date(eta+9*3600e3), left=eta-Date.now();
+      parts.push(`<b>${md(d)} の馬番が発表されました。</b>クラブ馬の枠・馬番を取得中です（`+(left>60e3?`<b>${pad2(t.getUTCHours())}:${pad2(t.getUTCMinutes())}ごろ</b>載る見込み`:'まもなく載ります')+'）。'); wait=reload=true; }
+    else if(u==='part'&&pd<=N.ymd){ parts.push(`${md(d)} の馬番を反映中です（一部のレースのみ）。`); wait=reload=true; }
     else if(u==='part') parts.push(`${md(d)} はGIなど一部のレースだけ馬番が確定。残りは <b>${md(pd)} 10時すぎ</b> に載ります。`);
     else if(pd===N.ymd&&N.min>=9*60+45&&N.min<12*60){ parts.push(`<b>${md(d)} の馬番の発表待ち</b>です（今日10時すぎ。5分おきに確認中）。`); wait=reload=true; }
     else parts.push(`${md(d)} の馬番は <b>${md(pd)} 10時すぎ</b> に載ります。`); });

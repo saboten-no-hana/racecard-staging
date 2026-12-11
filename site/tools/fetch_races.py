@@ -37,7 +37,7 @@ data/cache.json に記録して週をまたいで使い回す（個人馬主の�
       取れた分は保存し、最後に失敗にする
   1 = --mode umaban で、締め切り（12:00）までに翌日の馬番を1頭も読めなかった（12/10〜。以前は正常終了にしていた）
   1 = 木曜の --mode confirm で、締め切りまでに新しい開催日の出馬表を1つも取れなかった
-      （年末年始 12/28〜1/7 は開催の曜日が不規則なので除く）
+      （年末年始 12/28〜1/6 は開催の曜日が不規則なので除く）
   それ以外は 0（平日の見張りで何も出ない・一部の馬番が揃わないままの打ち切りなどは正常として扱う）
 """
 import http.client, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
@@ -479,10 +479,10 @@ def write_summary(mode, state, code, count, ctx):
 
 def year_end(now):
     """年末年始（有馬記念・ホープフルSのあと〜金杯のころ）は開催の曜日が不規則なので、木曜の失敗判定から外す。
-    12/28〜1/7（12/11〜。以前は 12/24〜で、2026年の有馬記念の週の木曜 12/24 も外れ、ふつうの週末の取得が止まっても失敗にならなかった）。
+    12/28〜1/6（12/11〜。以前は 12/24〜1/7 で、2026年の有馬記念の週の木曜 12/24 も外れ、ふつうの週末の取得が止まっても失敗にならなかった）。
     有馬記念はふつう 12/22〜12/28 の日曜なので、その週の木曜は 12/25 までに来る。12/28 以降の木曜は、その週末に開催がないか、
-    ホープフルSなど曜日の不規則な開催だけになる"""
-    return (now.month == 12 and now.day >= 28) or (now.month == 1 and now.day <= 7)
+    ホープフルSなど曜日の不規則な開催だけになる。金杯は 1/6 までなので、1/7 の木曜はその次の週末（2027年は 1/9〜11 の3日間開催）のふつうの木曜"""
+    return (now.month == 12 and now.day >= 28) or (now.month == 1 and now.day <= 6)
 
 def exit_code(mode, state, ctx, now):
     """取得が止まったことに Actions の失敗（GitHub からのメール）で気づけるようにする"""
@@ -576,7 +576,8 @@ def write_status(st, push=False):
         return subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True, timeout=120).returncode
     try:
         git('add', 'data/status.json')
-        if git('commit', '-q', '-m', f"出馬表の集計を開始 {datetime.now(JST):%m/%d %H:%M}") != 0:
+        what = '馬番の取得を開始' if st.get('kind') == 'umaban' else '出馬表の集計を開始'
+        if git('commit', '-q', '-m', f"{what} {datetime.now(JST):%m/%d %H:%M}") != 0:
             return False
         for i in range(3):   # 結果の取得の push と重なることがあるので、取り込み直して3回まで
             if git('pull', '--rebase', '--autostash', '-q', 'origin', 'main') == 0 and git('push', '-q') == 0:
@@ -744,12 +745,15 @@ def attempt(f, clubs, mode, ctx):
     seen = json.load(open(SEEN, encoding='utf-8')) if os.path.exists(SEEN) else {}
     complete = True
     # 新しい開催日の出走確定を見つけたら、読むページの数から終わる時刻を見積もり、画面に「集計中」を出す（10/29〜。1回の実行で1回だけ）
-    if mode == 'confirm' and new_dates and not ctx.get('status'):
+    # 12/11〜 翌日の馬番が出たのを見つけた時（umaban）も同じように「取得中」を出す（kind: 'umaban'。金曜10時台に、止まっていると
+    # 勘違いされないように。私の指定）。馬番の取得はふつう50〜60ページ・3分ほどなので、表示が出るのは数分間
+    collect = new_dates if mode == 'confirm' else ([tomorrow] if mode == 'umaban' and check else [])
+    if collect and not ctx.get('status'):
         try:
             pages = estimate_pages(f, meetings, club_of, regist, seen, today)
             now = datetime.now(JST)
             eta = now + timedelta(seconds=pages * (WAIT + 0.6) + 120)   # 1ページ約2.6秒＋公開ページへの反映
-            ctx['status'] = {'state': 'collecting', 'dates': new_dates, 'since': now.isoformat(timespec='seconds'),
+            ctx['status'] = {'state': 'collecting', 'kind': mode, 'dates': collect, 'since': now.isoformat(timespec='seconds'),
                              'eta': eta.isoformat(timespec='seconds'), 'pages': pages}
             print(f'集計を開始: 読むページ 約{pages}／見込み {eta:%H:%M}', flush=True)
             write_status(ctx['status'], push=True)
@@ -875,7 +879,7 @@ def attempt(f, clubs, mode, ctx):
     save_records(cache, seen, club_of)
     if ctx.get('status', {}).get('state') == 'collecting' and complete:
         # 集計が終わった（最後のコミットで races.json と一緒に公開される）
-        write_status({'state': 'done', 'dates': ctx['status']['dates'], 'since': ctx['status']['since'],
+        write_status({'state': 'done', 'kind': ctx['status'].get('kind', 'confirm'), 'dates': ctx['status']['dates'], 'since': ctx['status']['since'],
                       'updated': datetime.now(JST).isoformat(timespec='seconds')})
         ctx['status']['state'] = 'done'
     ctx['ok'] = True

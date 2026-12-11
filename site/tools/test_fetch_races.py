@@ -364,10 +364,32 @@ class TestModes(Base):
         self.assertEqual(json.load(open(fr.STATUS, encoding='utf-8'))['state'], 'done')
         self.assertEqual(sum(1 for c in jra.requests if c.startswith('pw01des')), 1)   # 見積もりで開催のページを読み直していない
 
-    def test_status_not_for_umaban(self):
-        """umaban（翌日の馬番）や1回だけの取得では「集計中」を出さない"""
+    def test_status_not_for_once(self):
+        """1回だけの取得（安全網・手動実行）では「集計中」を出さない"""
         jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': True, 'horses': [('2021000401', 'ウマ', CARROT, '')]}])
         self.run_main(jra, [])
+        self.assertFalse(os.path.exists(fr.STATUS))
+
+    def test_umaban_status(self):
+        """umaban: 翌日の馬番が出たのを見つけたら「取得中」（kind umaban・翌日の日付）を書いて push を頼み、終わったら done にする（12/11〜）"""
+        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': r, 'umaban': True,
+                        'horses': [(f'20210005{r:02d}', f'バンゴウ{r}', CARROT, ''), (f'20210006{r:02d}', f'タニン{r}', '山田太郎', '')]} for r in range(1, 4)])
+        calls = []
+        real = fr.write_status
+        with mock.patch.object(fr, 'write_status', lambda st, push=False: (calls.append((dict(st), push)), real(st, push))[1]):
+            code, data, _ = self.run_main(jra, ['--mode', 'umaban', '--start', '00:00', '--until', '23:59', '--interval', '0'],
+                                          cache={f'20210005{r:02d}': 'carrot' for r in range(1, 4)})
+        self.assertEqual(code, 0)
+        self.assertEqual(len(data['horses']), 3)
+        first, push = calls[0]
+        self.assertTrue(push)
+        self.assertEqual((first['state'], first['kind'], first['dates'], first['pages']), ('collecting', 'umaban', [day(1)], 3))   # 個別レース3ページ
+        self.assertEqual((calls[-1][0]['state'], calls[-1][0]['kind']), ('done', 'umaban'))
+
+    def test_umaban_waiting_no_status(self):
+        """umaban: 馬番がまだ出ていない間は「取得中」を出さない"""
+        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': False, 'horses': [('2021000701', 'マダ', CARROT, '')]}])
+        self.run_main(jra, ['--mode', 'umaban', '--start', '00:00', '--until', '00:01', '--interval', '0'], cache={'2021000701': 'carrot'})
         self.assertFalse(os.path.exists(fr.STATUS))
 
     def at_today(self, hhmm):
@@ -731,7 +753,9 @@ class TestExitCode(unittest.TestCase):
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-10-18'}}, thu), 1)
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-10-24'}}, thu), 0)     # 取得済み
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 12, 31, 18, 31, tzinfo=JST)), 0)  # 年末年始
-        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2027, 1, 7, 18, 31, tzinfo=JST)), 0)    # 年始
+        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 1, 1, 18, 31, tzinfo=JST)), 0)    # 年始
+        # 1/7 の木曜は金杯の次の週末（2027年は 1/9〜11）のふつうの木曜なので失敗にする
+        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2027-01-04'}}, datetime(2027, 1, 7, 18, 31, tzinfo=JST)), 1)
         # 有馬記念の週の木曜（2026年は 12/24）は、ふつうの週末なので失敗にする（12/11〜。以前は年末年始として外していた）
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-12-20'}}, datetime(2026, 12, 24, 18, 31, tzinfo=JST)), 1)
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 10, 21, 16, 36, tzinfo=JST)), 0)  # 水曜
