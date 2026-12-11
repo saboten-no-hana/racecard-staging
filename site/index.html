@@ -557,10 +557,11 @@ function cardHTML(h,open){
     <div class="cn">${clubNote(h)}</div>
     <div class="g g4">
       <label class="fld"><span>日付</span><input type="date" id="date-${id}" data-f="date" value="${esc(h.date)}"></label>
-      <label class="fld"><span>競馬場</span><input type="text" id="venue-${id}" data-f="venue" list="venues" value="${esc(h.venue)}"></label>
+      <label class="fld"><span>競馬場</span><input type="text" id="venue-${id}" data-f="venue" list="venues" placeholder="選ぶか入力" value="${esc(h.venue)}"></label>
       <label class="fld"><span>R</span><input type="number" id="r-${id}" data-f="r" min="1" max="12" inputmode="numeric" value="${esc(h.r)}"></label>
       <label class="fld"><span>発走</span><input type="time" id="time-${id}" data-f="time" value="${esc(h.time)}"></label>
     </div>
+    ${h.horseId?'':'<p class="club-note">競馬場は一覧から選ぶほか、一覧にない競馬場（地方・海外など）も直接入力できます。</p>'}
     <div class="g g3">
       <label class="fld"><span>レース名</span><input type="text" id="race-${id}" data-f="raceName" value="${esc(h.raceName)}"></label>
       <label class="fld"><span>コース</span><select id="surf-${id}" data-f="surface">${opt([['芝','芝'],['ダ','ダート'],['障','障害']],h.surface)}</select></label>
