@@ -807,7 +807,7 @@ $('#picker').addEventListener('click',e=>{ const b=e.target.closest('button[data
 function jstNow(){ const d=new Date(Date.now()+9*3600e3); return {ymd:`${d.getUTCFullYear()}-${pad2(d.getUTCMonth()+1)}-${pad2(d.getUTCDate())}`, wd:d.getUTCDay(), min:d.getUTCHours()*60+d.getUTCMinutes(), m:d.getUTCMonth()+1, d:d.getUTCDate()}; }
 function prevDay(s){ const [y,m,d]=s.split('-').map(Number), t=new Date(Date.UTC(y,m-1,d-1)); return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth()+1)}-${pad2(t.getUTCDate())}`; }
 function raceState(){
-  const N=jstNow(), yearEnd=(N.m===12&&N.d>=24)||(N.m===1&&N.d<=7);
+  const N=jstNow(), yearEnd=(N.m===12&&N.d>=28)||(N.m===1&&N.d<=7);
   const days=(RACES.days||[]).map(d=>d.date).filter(d=>d>=N.ymd).sort();
   if(!days.length){
     /* 出走確定を見つけて集計している間（10/29〜）。見込み時刻を40分過ぎたら（取得が止まった時など）元の表示に戻す */

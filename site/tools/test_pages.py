@@ -117,9 +117,12 @@ class TestPages(unittest.TestCase):
         page.wait_for_selector('#p-list .prow', timeout=20000)
         return page, errors
 
-    def image(self, page):
-        """#out に描かれた PNG（新しく描き直されたもの）の (幅, 高さ)"""
-        page.wait_for_function("document.querySelector('#out').src.startsWith('blob:')", timeout=20000)
+    def image(self, page, before=None):
+        """#out に描かれた PNG（新しく描き直されたもの）の (幅, 高さ)。
+        before: 設定を変える前の #out の src。描き直しで src が変わるまで待つ（12/11〜。以前は 600ms 待つだけで、
+        手元で1回、横長に切り替えたあとに描き直し前の縦長の画像を読んで失敗した）"""
+        page.wait_for_function("b => document.querySelector('#out').src.startsWith('blob:') && document.querySelector('#out').src !== b",
+                               arg=before, timeout=20000)
         page.wait_for_timeout(600)   # 描き直しの待ち（schedule は 140ms 後）
         b64 = page.evaluate("""async () => { const b = await (await fetch(document.querySelector('#out').src)).blob();
           return await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); }); }""")
@@ -141,8 +144,9 @@ class TestPages(unittest.TestCase):
         self.assertEqual(saved['settings']['handle'], '', '以前の既定値 @your_account が空になっていない')
         self.assertNotIn('_anyUma', saved['settings'], '描画用の値が保存データに入っている')
         self.assertEqual(page.input_value('#s-handle'), '')
+        before = page.evaluate("document.querySelector('#out').src")
         page.check('input[name=size][value="16:9"]', force=True)
-        w, h = self.image(page)
+        w, h = self.image(page, before)
         self.assertGreater(w, h)                           # 横長
         page.locator('#p-list button.add:not([disabled])').first.click()
         self.assertEqual(page.inner_text('#count'), '7')   # 一覧から追加できる

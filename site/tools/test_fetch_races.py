@@ -730,7 +730,10 @@ class TestExitCode(unittest.TestCase):
         thu = datetime(2026, 10, 22, 18, 31, tzinfo=JST)
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-10-18'}}, thu), 1)
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-10-24'}}, thu), 0)     # 取得済み
-        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 12, 24, 18, 31, tzinfo=JST)), 0)  # 年末年始
+        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 12, 31, 18, 31, tzinfo=JST)), 0)  # 年末年始
+        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2027, 1, 7, 18, 31, tzinfo=JST)), 0)    # 年始
+        # 有馬記念の週の木曜（2026年は 12/24）は、ふつうの週末なので失敗にする（12/11〜。以前は年末年始として外していた）
+        self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': {'2026-12-20'}}, datetime(2026, 12, 24, 18, 31, tzinfo=JST)), 1)
         self.assertEqual(fr.exit_code('confirm', 'waiting', {'known': set()}, datetime(2026, 10, 21, 16, 36, tzinfo=JST)), 0)  # 水曜
 
 
