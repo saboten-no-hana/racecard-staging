@@ -483,10 +483,12 @@ class TestModes(Base):
         self.assertTrue(jra.requests)
         self.assertEqual(len(data['horses']), 12)
 
-    def frozen_now(self, hhmm):
-        """main() の中の「今」を、今日の hh:mm に固定する（起動の遅れを再現するため）"""
+    def frozen_now(self, hhmm, date=None):
+        """main() の中の「今」を、今日（date があればその日）の hh:mm に固定する（起動の遅れを再現するため）"""
         h, m = map(int, hhmm.split(':'))
         t = datetime.now(JST).replace(hour=h, minute=m, second=0, microsecond=0)
+        if date:
+            t = datetime.fromisoformat(date).replace(hour=h, minute=m, tzinfo=JST)
         class Frozen(datetime):
             @classmethod
             def now(cls, tz=None):
@@ -654,17 +656,42 @@ class TestModes(Base):
         self.assertEqual(code, 1)
         self.assertIn('翌日の馬番を1頭も読めなかった', self.log)
 
-    def test_detail_without_owner(self):
-        """馬番つきの個別レースで馬主名が1頭も読めない → 馬のページで確かめて取得は続け、最後に失敗にする"""
+    def run_without_owner(self, date, hhmm):
+        """日曜（12/27）のGIだけ馬番が出ていて、個別レースのページに馬主名が1頭も載っていない時の取得を、date の hh:mm に動かす"""
         import re
-        jra = FakeJRA([{'date': day(1), 'venue_code': '05', 'r': 1, 'umaban': True,
+        jra = FakeJRA([{'date': '2026-12-27', 'venue_code': '06', 'r': 11, 'umaban': True,
                         'horses': [('2021000001', 'クラブウマ', CARROT, ''), ('2021000002', 'コジンウマ', '個人', '')]}])
         self.mangle(jra, lambda h: re.sub(r'<p class="owner">.*?</p>', '', h), prefix='pw01dde')
-        code, data, _ = self.run_main(jra, [])
-        self.assertEqual(code, 1)
+        path = os.path.join(self.tmp.name, 'summary.md')
+        if os.path.exists(path):   # 要約は追記なので、前の回の分を消す
+            os.remove(path)
+        with self.frozen_now(hhmm, date):
+            code, data, _ = self.run_main(jra, [], cache={}, summary=True)
+        # どちらの場合も、馬のページで確かめて取得は続ける
         self.assertEqual([h['name'] for h in data['horses']], ['クラブウマ'])
-        self.assertIn('どの馬も馬主名が読めない', self.log)
         self.assertEqual(sum(1 for c in jra.requests if c.startswith('pw01dud')), 2)
+        return code, open(path, encoding='utf-8').read()
+
+    def test_detail_without_owner(self):
+        """金曜10時以降: 馬番つきの個別レースで馬主名が1頭も読めない → 取得は続け、最後に失敗にする"""
+        for date, hhmm in (('2026-12-25', '10:05'), ('2026-12-26', '10:05'), ('2026-12-23', '15:45')):
+            with self.subTest(date=date, hhmm=hhmm):
+                code, summary = self.run_without_owner(date, hhmm)
+                self.assertEqual(code, 1)
+                self.assertIn('どの馬も馬主名が読めない', self.log)
+                self.assertIn('最後に失敗にした', summary)
+
+    def test_detail_without_owner_on_thursday(self):
+        """木曜のうちに馬番が出るGIは、まだ馬主名が載っていない → 失敗にも警告にもしない（12/25〜。12/24 の3回の失敗）。
+        木曜 19:05 の定期実行が遅れて金曜 02:06 に動いた時も同じ"""
+        for date, hhmm in (('2026-12-24', '15:45'), ('2026-12-24', '19:05'), ('2026-12-25', '02:06'), ('2026-12-25', '09:59')):
+            with self.subTest(date=date, hhmm=hhmm):
+                code, summary = self.run_without_owner(date, hhmm)
+                self.assertEqual(code, 0, self.log)
+                self.assertNotIn('::warning::', self.log)
+                self.assertNotIn('::error::', self.log)
+                self.assertIn('2026-12-27 中山11R: 馬番は出たが馬主名はまだ載っていない', self.log)
+                self.assertIn('馬主名がまだ載っていないレース', summary)
 
     def test_past_week_links_only(self):
         """トップに終わった週の開催（pw01drl10…）だけが載っている平日 → 形式エラーにせず、出馬表は読まない（10/21 の失敗）"""

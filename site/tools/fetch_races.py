@@ -470,6 +470,8 @@ def write_summary(mode, state, code, count, ctx):
         L += ['', f"**ページの形が変わった可能性があるので途中で終了**: {ctx['page_error']}"]
     if ctx.get('shape'):
         L += ['', '**ページの形の気づき（最後に失敗にした）**:'] + [f'- {x}' for x in ctx['shape']]
+    if ctx.get('owner_pending'):
+        L += ['', f"馬番は出たが馬主名がまだ載っていないレース（木曜の発表分。失敗にはしない）: {'、'.join(ctx['owner_pending'])}"]
     if ctx.get('umaban_missing'):
         L += ['', f"**{ctx['umaban_missing']}**"]
     if ctx.get('changed'):
@@ -483,6 +485,14 @@ def year_end(now):
     有馬記念はふつう 12/22〜12/28 の日曜なので、その週の木曜は 12/25 までに来る。12/28 以降の木曜は、その週末に開催がないか、
     ホープフルSなど曜日の不規則な開催だけになる。金杯は 1/6 までなので、1/7 の木曜はその次の週末（2027年は 1/9〜11 の3日間開催）のふつうの木曜"""
     return (now.month == 12 and now.day >= 28) or (now.month == 1 and now.day <= 6)
+
+def owner_pending(now):
+    """個別レースのページに、馬番はあっても馬主名がまだ載っていなくてよい時間帯か（12/25〜）。
+    木曜のうちに馬番が出るGI（JRA FAQ のパターン(1)と、ホープフルS・有馬記念）は、木曜の時点では馬主名がまだ載らないとみている
+    （11/26 のジャパンカップ、12/24 のホープフルS・有馬記念）。金曜に馬番が出たGI（12/11 阪神JF・12/18 朝日杯FS）は載っていた。
+    木曜の回が遅れて金曜の未明に動くことがある（12/24 19:05 の定期実行が 12/25 02:06 に起動）ので、曜日だけでは分けず、
+    木曜0時〜金曜10時（金曜の馬番の取得を始める 10:05 の前）とする"""
+    return now.weekday() == 3 or (now.weekday() == 4 and now.hour < 10)
 
 def exit_code(mode, state, ctx, now):
     """取得が止まったことに Actions の失敗（GitHub からのメール）で気づけるようにする"""
@@ -782,8 +792,15 @@ def attempt(f, clubs, mode, ctx):
                     dh = detail[0]['horses'] if detail else []
                     if any(d['umaban'] for d in dh) and not any(d['owner'] for d in dh):
                         # 馬番つきの個別レースには馬主名が載る（12/10 より前の作りで確認）。読めないと、記録にない馬は馬のページを
-                        # 読みに行くのでリクエストが増える。取得は続け、最後に失敗にする（12/10〜）
-                        shape_note(f"{mt['date']} {mt['venue']}{rno}R の出馬表: 馬番はあるのに、どの馬も馬主名が読めない（ページの作りが変わった可能性。記録にない馬は馬のページで確かめる）")
+                        # 読みに行くのでリクエストが増える。取得は続け、最後に失敗にする（12/10〜）。
+                        # ただし木曜のうちに馬番が出るGIは、まだ馬主名が載っていないだけなので失敗にしない（12/25〜。owner_pending）
+                        race_name = f"{mt['date']} {mt['venue']}{rno}R"
+                        if owner_pending(datetime.now(JST)):
+                            print(f'    {race_name}: 馬番は出たが馬主名はまだ載っていない（木曜の発表分。記録にない馬は馬のページで確かめる）', flush=True)
+                            if race_name not in ctx.setdefault('owner_pending', []):
+                                ctx['owner_pending'].append(race_name)
+                        else:
+                            shape_note(f"{race_name} の出馬表: 馬番はあるのに、どの馬も馬主名が読めない（ページの作りが変わった可能性。記録にない馬は馬のページで確かめる）")
                     for d in (detail[0]['horses'] if detail else []):
                         if d['owner']:
                             was = club_of.get(d['horseId'])
