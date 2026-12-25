@@ -3,6 +3,9 @@
 GitHub からのメールに加えて、スマホの Discord に通知が届くようにするためのもの。JRA にはアクセスしない。
 送り先は Discord の Webhook の URL。秘密の値なので、リポジトリの Secrets（DISCORD_WEBHOOK_URL）だけに置き、
 コードやログには書かない。登録されていなければ何もせず正常終了する（Secrets を登録する前・フォークでも失敗にしない）。
+Secrets の DISCORD_USER_ID（Discord のユーザーID、数字）があれば、メッセージの頭にその人宛てのメンションを付ける（12/25〜）。
+iPhone の Discord は、普通のメッセージではアプリのアイコンにバッジが付かず、自分宛てのメンションなら付くため。
+メンションで呼ぶのはこの1人だけ（注記の中の @ では誰も呼ばない）。
 
 知らせるかどうか（失敗した実行の結論 conclusion で決める）:
   failure・timed_out・startup_failure → 知らせる
@@ -31,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 JST = timezone(timedelta(hours=9))
 API = 'https://api.github.com'
 WEBHOOK_RE = re.compile(r'^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+$')
+USER_ID_RE = re.compile(r'^\d{15,21}$')   # Discord のユーザーID（snowflake）
 LIMIT = 2000            # Discord のメッセージの文字数の上限
 UA = 'racecard-notify (https://github.com/saboten-no-hana/racecard, 1.0)'   # 既定の Python-urllib は Discord に拒まれることがある
 WEEK = '月火水木金土日'
@@ -94,7 +98,7 @@ def jst(ts):
     return f'{t.month}/{t.day}（{WEEK[t.weekday()]}）{t:%H:%M}'
 
 
-def build_message(run, jobs, notes, reason, test=False):
+def build_message(run, jobs, notes, reason, test=False, limit=LIMIT):
     name = run.get('name') or run.get('display_title') or 'ワークフロー'
     head = {'timeout': 'が時間切れで止まりました（ジョブの上限時間）',
             'cancelled': 'が途中で止まりました'}.get(reason, 'が失敗しました')
@@ -121,14 +125,19 @@ def build_message(run, jobs, notes, reason, test=False):
         lines.append(f'ほか {len(items) - 8} 件')
     url = run.get('html_url') or ''
     body = '\n'.join(lines)
-    room = LIMIT - len(url) - 2
+    room = limit - len(url) - 2
     if len(body) > room:
         body = body[:room - 1] + '…'
     return body + '\n' + url
 
 
-def send(webhook, content):
-    data = json.dumps({'content': content, 'allowed_mentions': {'parse': []}}).encode()
+def send(webhook, content, user_id=''):
+    if user_id:   # 本人だけをメンションで呼ぶ（バッジを付けるため）。ほかの @ は allowed_mentions で無効にしたまま
+        content = f'<@{user_id}> ' + content
+        mentions = {'parse': [], 'users': [user_id]}
+    else:
+        mentions = {'parse': []}
+    data = json.dumps({'content': content[:LIMIT], 'allowed_mentions': mentions}).encode()
     for i in range(3):
         req = urllib.request.Request(webhook, data=data, method='POST',
                                      headers={'Content-Type': 'application/json', 'User-Agent': UA})
@@ -162,12 +171,19 @@ def main():
     if not WEBHOOK_RE.match(webhook):
         raise SystemExit('::error::DISCORD_WEBHOOK_URL が Discord の Webhook の URL の形ではない'
                          '（https://discord.com/api/webhooks/… をそのまま登録してください）')
+    user_id = (os.environ.get('DISCORD_USER_ID') or '').strip()
+    if user_id and not USER_ID_RE.match(user_id):
+        # 形が違っても通知そのものは送る（メンションなし）。値はログに出さない
+        print('::warning::DISCORD_USER_ID が Discord のユーザーID（15〜21桁の数字）の形ではないので、メンションを付けずに送る')
+        user_id = ''
     repo = os.environ['GITHUB_REPOSITORY']
     run_id = (os.environ.get('RUN_ID') or '').strip()
     if test and not run_id:
         now = datetime.now(JST)
         send(webhook, f'✅ 出資馬出走カードメーカーの失敗の通知のテストです（{now.month}/{now.day} {now:%H:%M}）。\n'
-                      '取得やテストのワークフローが失敗すると、このチャンネルに知らせます。')
+                      '取得やテストのワークフローが失敗すると、このチャンネルに知らせます。'
+                      + ('\nあなた宛てのメンションを付けています（アプリのアイコンにバッジが付きます）。' if user_id else ''),
+             user_id)
         return
     if not run_id.isdigit():
         raise SystemExit('::error::RUN_ID は数字で指定してください')
@@ -176,9 +192,10 @@ def main():
     print(f'{run.get("name")} #{run_id}: 結論 {run.get("conclusion")} → {"知らせる" if ok else "知らせない"}（{reason}）')
     if not ok and not test:
         return
-    msg = build_message(run, jobs, notes, reason, test=test)
+    # メンション（「<@21桁> 」で最大 25 文字）を付ける時は、その分をあけておく
+    msg = build_message(run, jobs, notes, reason, test=test, limit=LIMIT - 25 if user_id else LIMIT)
     print(msg)
-    send(webhook, msg)
+    send(webhook, msg, user_id)
 
 
 if __name__ == '__main__':

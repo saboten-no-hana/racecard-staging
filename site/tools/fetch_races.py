@@ -364,6 +364,9 @@ def main():
         races0 = json.load(open(OUT, encoding='utf-8'))
         known = {d['date'] for d in races0.get('days', [])}
     ctx = {'known': known, 'prev': {}, 'verified': set()}
+    # 前の日までの取得でもう馬番が入っていたレース（木曜のうちに馬番が出たGI。owner_pending で使う）
+    if races0.get('updated', '')[:10] < datetime.now(JST).date().isoformat():
+        ctx['numbered'] = {(h.get('date'), h.get('venue'), h.get('r')) for h in races0.get('horses', []) if h.get('umaban')}
     done = already_fetched(mode, datetime.now(JST), races0) if mode and not offline else None
     if done:
         # 同じ見張りが2回目に動いた時（外からの起動と定期実行が重なった時など）は JRA にアクセスせずに終わる（10/26〜）
@@ -486,13 +489,17 @@ def year_end(now):
     ホープフルSなど曜日の不規則な開催だけになる。金杯は 1/6 までなので、1/7 の木曜はその次の週末（2027年は 1/9〜11 の3日間開催）のふつうの木曜"""
     return (now.month == 12 and now.day >= 28) or (now.month == 1 and now.day <= 6)
 
-def owner_pending(now):
-    """個別レースのページに、馬番はあっても馬主名がまだ載っていなくてよい時間帯か（12/25〜）。
-    木曜のうちに馬番が出るGI（JRA FAQ のパターン(1)と、ホープフルS・有馬記念）は、木曜の時点では馬主名がまだ載らないとみている
-    （11/26 のジャパンカップ、12/24 のホープフルS・有馬記念）。金曜に馬番が出たGI（12/11 阪神JF・12/18 朝日杯FS）は載っていた。
-    木曜の回が遅れて金曜の未明に動くことがある（12/24 19:05 の定期実行が 12/25 02:06 に起動）ので、曜日だけでは分けず、
-    木曜0時〜金曜10時（金曜の馬番の取得を始める 10:05 の前）とする"""
-    return now.weekday() == 3 or (now.weekday() == 4 and now.hour < 10)
+def owner_pending(now, race, numbered):
+    """個別レースのページに、馬番はあっても馬主名がまだ載っていなくてよいか（12/25〜）。race は（日付, 場, R）。
+    木曜のうちに馬番が出るGI（JRA FAQ のパターン(1)と、ホープフルS・有馬記念）は、馬主名が載るのが金曜10時すぎ。
+    2026年のホープフルS・有馬記念は、木曜 15:45・19:05、金曜 02:06・10:05 には載っておらず、金曜 10:41 には全頭分載っていた。
+    金曜に馬番が出るレースは、馬番と一緒に馬主名も載る。
+    - 木曜0時〜金曜10時: どのレースもまだ載っていなくてよい（木曜の回が遅れて金曜の未明に動くことがあるので、曜日だけでは分けない）
+    - 金曜10時〜12時: 前の日までに馬番が出ていたレース（numbered）だけ、載るのを待っている途中とみなす。
+      この日に馬番が出たレースで読めなければ、ページの作りの変化として失敗にする"""
+    if now.weekday() == 3 or (now.weekday() == 4 and now.hour < 10):
+        return True
+    return now.weekday() == 4 and now.hour < 12 and race in numbered
 
 def exit_code(mode, state, ctx, now):
     """取得が止まったことに Actions の失敗（GitHub からのメール）で気づけるようにする"""
@@ -793,9 +800,9 @@ def attempt(f, clubs, mode, ctx):
                     if any(d['umaban'] for d in dh) and not any(d['owner'] for d in dh):
                         # 馬番つきの個別レースには馬主名が載る（12/10 より前の作りで確認）。読めないと、記録にない馬は馬のページを
                         # 読みに行くのでリクエストが増える。取得は続け、最後に失敗にする（12/10〜）。
-                        # ただし木曜のうちに馬番が出るGIは、まだ馬主名が載っていないだけなので失敗にしない（12/25〜。owner_pending）
+                        # ただし木曜のうちに馬番が出るGIは、金曜10時すぎまで馬主名が載っていないだけなので失敗にしない（12/25〜。owner_pending）
                         race_name = f"{mt['date']} {mt['venue']}{rno}R"
-                        if owner_pending(datetime.now(JST)):
+                        if owner_pending(datetime.now(JST), (rdate, race.get('venue', mt['venue']), rno), ctx.get('numbered', ())):
                             print(f'    {race_name}: 馬番は出たが馬主名はまだ載っていない（木曜の発表分。記録にない馬は馬のページで確かめる）', flush=True)
                             if race_name not in ctx.setdefault('owner_pending', []):
                                 ctx['owner_pending'].append(race_name)

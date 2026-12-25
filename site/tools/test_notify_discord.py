@@ -115,7 +115,7 @@ class Main(unittest.TestCase):
     def setUp(self):
         self.sent = []
         self.env = {'GITHUB_REPOSITORY': 'saboten-no-hana/racecard', 'GITHUB_TOKEN': 't', 'RUN_ID': '1',
-                    'DISCORD_WEBHOOK_URL': HOOK, 'TEST': ''}
+                    'DISCORD_WEBHOOK_URL': HOOK, 'DISCORD_USER_ID': '', 'TEST': ''}
         self.data = (run('failure'), [job('failure')], NETERR)
 
     def urlopen(self, req, timeout=None):
@@ -138,6 +138,42 @@ class Main(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn('**出馬表の取得** が失敗しました', self.sent[0]['content'])
         self.assertEqual(self.sent[0]['allowed_mentions'], {'parse': []})   # 注記の中の @ で人を呼ばない
+
+    def test_mention_when_user_id_set(self):
+        """12/25〜: DISCORD_USER_ID があれば頭に本人宛てのメンションを付け、その1人だけを呼べるようにする"""
+        uid = '123456789012345678'
+        self.go(DISCORD_USER_ID=uid)
+        c = self.sent[0]['content']
+        self.assertTrue(c.startswith(f'<@{uid}> ⚠️ **出馬表の取得** が失敗しました'))
+        self.assertEqual(self.sent[0]['allowed_mentions'], {'parse': [], 'users': [uid]})
+
+    def test_mention_on_test_send(self):
+        uid = '123456789012345678'
+        self.go(TEST='1', RUN_ID='', DISCORD_USER_ID=uid)
+        self.assertTrue(self.sent[0]['content'].startswith(f'<@{uid}> ✅'))
+        self.assertIn('メンション', self.sent[0]['content'])
+        self.assertEqual(self.sent[0]['allowed_mentions']['users'], [uid])
+
+    def test_no_mention_without_user_id(self):
+        self.go(DISCORD_USER_ID='')
+        self.assertNotIn('<@', self.sent[0]['content'])
+        self.assertNotIn('users', self.sent[0]['allowed_mentions'])
+
+    def test_bad_user_id_still_sends_without_mention(self):
+        """ユーザー名など数字でない値を入れてしまっても、通知そのものは届ける（値はログに出さない）"""
+        out, _ = self.go(DISCORD_USER_ID='saboten_no_hana')
+        self.assertEqual(len(self.sent), 1)
+        self.assertNotIn('<@', self.sent[0]['content'])
+        self.assertNotIn('saboten_no_hana', out)
+        self.assertIn('メンションを付けずに送る', out)
+
+    def test_long_message_with_mention_fits(self):
+        uid = '123456789012345678901'
+        self.data = (run('failure'), [job('failure')], notes(*[('failure', 'x' * 500 + str(i)) for i in range(20)]))
+        self.go(DISCORD_USER_ID=uid)
+        c = self.sent[0]['content']
+        self.assertLessEqual(len(c), nd.LIMIT)
+        self.assertTrue(c.endswith('/actions/runs/1'))
 
     def test_no_webhook_does_nothing(self):
         out, col = self.go(DISCORD_WEBHOOK_URL='')

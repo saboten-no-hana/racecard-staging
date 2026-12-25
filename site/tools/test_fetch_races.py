@@ -656,7 +656,7 @@ class TestModes(Base):
         self.assertEqual(code, 1)
         self.assertIn('翌日の馬番を1頭も読めなかった', self.log)
 
-    def run_without_owner(self, date, hhmm):
+    def run_without_owner(self, date, hhmm, races=None):
         """日曜（12/27）のGIだけ馬番が出ていて、個別レースのページに馬主名が1頭も載っていない時の取得を、date の hh:mm に動かす"""
         import re
         jra = FakeJRA([{'date': '2026-12-27', 'venue_code': '06', 'r': 11, 'umaban': True,
@@ -666,7 +666,7 @@ class TestModes(Base):
         if os.path.exists(path):   # 要約は追記なので、前の回の分を消す
             os.remove(path)
         with self.frozen_now(hhmm, date):
-            code, data, _ = self.run_main(jra, [], cache={}, summary=True)
+            code, data, _ = self.run_main(jra, [], cache={}, races=races or {'days': [], 'horses': []}, summary=True)
         # どちらの場合も、馬のページで確かめて取得は続ける
         self.assertEqual([h['name'] for h in data['horses']], ['クラブウマ'])
         self.assertEqual(sum(1 for c in jra.requests if c.startswith('pw01dud')), 2)
@@ -680,6 +680,20 @@ class TestModes(Base):
                 self.assertEqual(code, 1)
                 self.assertIn('どの馬も馬主名が読めない', self.log)
                 self.assertIn('最後に失敗にした', summary)
+
+    def test_detail_without_owner_friday_after_thursday_numbers(self):
+        """金曜 10:05 の回: 木曜に馬番が出ていたGIは、馬主名がまだ載っていなくても失敗にしない（12/25 の 10:05 がこの形）。
+        金曜12時以降・土曜、また今日の取得で初めて馬番が入ったレースは、これまで通り失敗にする"""
+        def before(updated, umaban='3'):
+            return {'updated': updated, 'days': [{'date': '2026-12-27', 'venues': ['中山']}],
+                    'horses': [{'date': '2026-12-27', 'venue': '中山', 'r': 11, 'umaban': umaban, 'name': 'クラブウマ'}]}
+        thu, fri = '2026-12-24T19:06+09:00', '2026-12-25T10:06+09:00'
+        for date, hhmm, races, want in (('2026-12-25', '10:05', before(thu), 0), ('2026-12-25', '11:59', before(thu), 0),
+                                        ('2026-12-25', '12:00', before(thu), 1), ('2026-12-26', '10:05', before(thu), 1),
+                                        ('2026-12-25', '10:05', before(thu, ''), 1), ('2026-12-25', '10:20', before(fri), 1)):
+            with self.subTest(date=date, hhmm=hhmm, updated=races['updated'], umaban=races['horses'][0]['umaban']):
+                code, _ = self.run_without_owner(date, hhmm, races)
+                self.assertEqual(code, want, self.log)
 
     def test_detail_without_owner_on_thursday(self):
         """木曜のうちに馬番が出るGIは、まだ馬主名が載っていない → 失敗にも警告にもしない（12/25〜。12/24 の3回の失敗）。
